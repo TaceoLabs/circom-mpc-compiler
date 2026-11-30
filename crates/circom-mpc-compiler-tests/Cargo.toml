@@ -6,6 +6,10 @@ license = "GPL-3.0-only"
 publish = false
 
 [[test]]
+name = "audit_poc"
+required-features = ["local"]
+
+[[test]]
 name = "proving"
 required-features = ["local"]
 
