@@ -22,6 +22,46 @@ fn to_bigint(f: Fr) -> BigUint {
     f.into()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShiftDir {
+    Left,
+    Right,
+}
+
+/// `lhs << rhs` / `lhs >> rhs` with circom's semantics (witness generator `Fr_shl`/`Fr_shr`,
+/// equivalently `circom_algebra::modular_arithmetic::shift_l`/`shift_r`):
+///
+/// - A shift amount `k > floor(p / 2)` is a *negative* shift and reverses direction by `p - k`
+///   (so `x << -1 == x >> 1`).
+/// - A left shift keeps only the low `Fr::MODULUS_BIT_SIZE` (254) bits, then reduces mod p.
+/// - Shifting by at least 254 bits in either direction gives 0.
+fn circom_shift(lhs: Fr, rhs: Fr, dir: ShiftDir) -> Fr {
+    let bits = Fr::MODULUS_BIT_SIZE as usize;
+    let modulus = BigUint::from_bytes_le(&Fr::MODULUS.to_bytes_le());
+    let shift = to_bigint(rhs);
+    let (amount, dir) = if shift > (&modulus >> 1usize) {
+        let flipped = match dir {
+            ShiftDir::Left => ShiftDir::Right,
+            ShiftDir::Right => ShiftDir::Left,
+        };
+        (&modulus - shift, flipped)
+    } else {
+        (shift, dir)
+    };
+    let amount = match usize::try_from(&amount) {
+        Ok(amount) if amount < bits => amount,
+        _ => return Fr::zero(),
+    };
+    let val = to_bigint(lhs);
+    match dir {
+        ShiftDir::Left => {
+            let mask = (BigUint::from(1u8) << bits) - BigUint::from(1u8);
+            Fr::from(((val << amount) & mask) % modulus)
+        }
+        ShiftDir::Right => Fr::from(val >> amount),
+    }
+}
+
 /// Evaluates `op(lhs, rhs)` at compile time. Most callers use this for operators that have no
 /// runtime `Op` variant; branch conditions additionally use it for `Add`/`Sub`/`Mul`, because the
 /// root of `if (a + b)` must be evaluated before it can become an IR node.
@@ -40,30 +80,8 @@ pub(super) fn fold_binary(op: &OperatorType, lhs: Fr, rhs: Fr) -> Option<Fr> {
             (!rhs.is_zero()).then(|| Fr::from(lhs / rhs))
         }
         OperatorType::Pow => Some(lhs.pow(rhs.into_bigint())),
-        OperatorType::ShiftL => {
-            let val = to_bigint(lhs);
-            let shift = to_bigint(rhs);
-            let modulus = BigUint::from_bytes_le(&Fr::MODULUS.to_bytes_le());
-            let factor = BigUint::from(2u8).modpow(&shift, &modulus);
-            Some(Fr::from((val * factor) % modulus))
-        }
-        OperatorType::ShiftR => {
-            let val = to_bigint(lhs);
-            let shift = to_bigint(rhs);
-            if shift.bits() > u64::from(usize::BITS) {
-                Some(Fr::zero())
-            } else {
-                let bytes = shift.to_u64_digits();
-                let shift = bytes.first().copied().unwrap_or(0);
-                if shift >= val.bits() {
-                    Some(Fr::zero())
-                } else {
-                    let shift = usize::try_from(shift)
-                        .expect("shift.bits() <= usize::BITS was checked above");
-                    Some(Fr::from(val >> shift))
-                }
-            }
-        }
+        OperatorType::ShiftL => Some(circom_shift(lhs, rhs, ShiftDir::Left)),
+        OperatorType::ShiftR => Some(circom_shift(lhs, rhs, ShiftDir::Right)),
         OperatorType::BitOr => Some(Fr::from(to_bigint(lhs) | to_bigint(rhs))),
         OperatorType::BitAnd => Some(Fr::from(to_bigint(lhs) & to_bigint(rhs))),
         OperatorType::BitXor => Some(Fr::from(to_bigint(lhs) ^ to_bigint(rhs))),
@@ -121,5 +139,71 @@ pub(super) fn fold_unary_condition(op: &OperatorType, operand: Fr) -> Option<boo
     match op {
         OperatorType::BoolNot => Some(operand.is_zero()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::str::FromStr as _;
+
+    use super::*;
+
+    fn fr(s: &str) -> Fr {
+        Fr::from_str(s).expect("valid field element")
+    }
+
+    fn pow2(k: u32) -> Fr {
+        Fr::from(2u8).pow([u64::from(k)])
+    }
+
+    fn shl(a: Fr, k: Fr) -> Fr {
+        fold_binary(&OperatorType::ShiftL, a, k).expect("<< folds")
+    }
+
+    fn shr(a: Fr, k: Fr) -> Fr {
+        fold_binary(&OperatorType::ShiftR, a, k).expect(">> folds")
+    }
+
+    #[test]
+    fn shift_left_masks_to_254_bits() {
+        assert_eq!(shl(Fr::from(1u8), Fr::from(252u16)), pow2(252));
+        assert_eq!(shl(Fr::from(1u8), Fr::from(253u16)), pow2(253));
+        // Audit F-02: circom drops bits at or above 2^254 instead of reducing them mod p.
+        assert_eq!(shl(Fr::from(1u8), Fr::from(254u16)), Fr::zero());
+        assert_eq!(shl(Fr::from(1u8), Fr::from(255u16)), Fr::zero());
+        assert_eq!(shl(Fr::from(3u8), Fr::from(253u16)), pow2(253));
+        // (p - 1) << 1 overflows 254 bits; circom masks, it does not reduce 2p - 2 mod p.
+        assert_eq!(
+            shl(-Fr::from(1u8), Fr::from(1u8)),
+            fr("14828463434349501588600065238342573213779232634421927677532012371173334581248")
+        );
+    }
+
+    #[test]
+    fn negative_shift_reverses_direction() {
+        let x = Fr::from(8u8);
+        for (i, (left, right)) in [(4u8, 16u8), (2, 32), (1, 64)].into_iter().enumerate() {
+            let k = -Fr::from(i as u64 + 1);
+            assert_eq!(shl(x, k), Fr::from(left), "8 << -{}", i + 1);
+            assert_eq!(shr(x, k), Fr::from(right), "8 >> -{}", i + 1);
+        }
+        // A large negative shift is a large shift the other way, which drops everything.
+        assert_eq!(shl(x, -Fr::from(300u16)), Fr::zero());
+        assert_eq!(shr(x, -Fr::from(254u16)), Fr::zero());
+        assert_eq!(shr(x, -Fr::from(250u16)), pow2(253));
+    }
+
+    #[test]
+    fn shift_right_matches_integer_shift() {
+        assert_eq!(shr(Fr::from(16u8), Fr::from(2u8)), Fr::from(4u8));
+        assert_eq!(shr(Fr::from(1u8), Fr::from(1u8)), Fr::zero());
+        assert_eq!(shr(-Fr::from(1u8), Fr::from(253u16)), Fr::from(1u8));
+        assert_eq!(shr(Fr::from(5u8), Fr::from(1000u16)), Fr::zero());
+        // floor(p / 2) is the largest non-negative shift amount.
+        let half =
+            fr("10944121435919637611123202872628637544274182200208017171849102093287904247808");
+        assert_eq!(shr(Fr::from(5u8), half), Fr::zero());
+        assert_eq!(shl(Fr::from(5u8), half), Fr::zero());
+        assert_eq!(shl(Fr::from(5u8), half + Fr::from(1u8)), Fr::zero());
     }
 }

@@ -1,4 +1,5 @@
 use ark_bn254::Fr;
+use ark_ff::Field as _;
 use circom_mpc_compiler::{CompilerConfig, OptLevel};
 use circom_mpc_vm::Vm;
 
@@ -103,3 +104,41 @@ fn nested_component_at_absolute_offset_zero_is_not_the_root_at_o2() {
 
 // Only the circuits this compiler can actually run are wired up. The precomputation gadgets
 // aren't wired up here - `tests/proving.rs`'s prove+verify tests cover them instead.
+
+/// Audit F-02: shifts the frontend folds itself (here: amounts that depend on a loop variable)
+/// must agree with circom's witness generator - `<<` masked to 254 bits, shifts of 254 or more
+/// giving 0, and negative amounts reversing direction. Expected values are circom's.
+#[test]
+fn folded_shifts_match_circom_semantics() {
+    let pow2 = |k: u64| Fr::from(2u64).pow([k]);
+    let wrap = |s: &str| s.parse::<Fr>().unwrap();
+    let expected = [
+        // 1 << 252..256
+        pow2(252),
+        pow2(253),
+        Fr::from(0u64),
+        Fr::from(0u64),
+        // 8 << -1, -2, -3
+        Fr::from(4u64),
+        Fr::from(2u64),
+        Fr::from(1u64),
+        // 8 >> -1, -2, -3
+        Fr::from(16u64),
+        Fr::from(32u64),
+        Fr::from(64u64),
+        // (p - i) << 1, masked to 254 bits
+        wrap("14828463434349501588600065238342573213779232634421927677532012371173334581248"),
+        wrap("14828463434349501588600065238342573213779232634421927677532012371173334581246"),
+        wrap("14828463434349501588600065238342573213779232634421927677532012371173334581244"),
+    ];
+    for opt_level in OPT_LEVELS {
+        let mut config = CompilerConfig::default();
+        config.link_library.push(libs_path());
+        config.opt_level = opt_level;
+        let program =
+            circom_mpc_compiler::compile(circuit_path("shift_fold_test"), &config).unwrap();
+        let inputs = program.classify_inputs(&[Fr::from(1u64)], |v| v);
+        let witness = Vm::plain(&program).run(&inputs).unwrap().into_full();
+        assert_eq!(&witness[1..14], &expected, "opt_level {opt_level:?}");
+    }
+}
