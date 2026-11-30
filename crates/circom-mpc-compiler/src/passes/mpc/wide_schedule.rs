@@ -10,7 +10,7 @@
 use std::ops::Range;
 
 use super::{domain::compute_domains, level};
-use crate::ir::{Graph, Node, Op, ValueId};
+use crate::ir::{Graph, Node, Op, RoundId, ValueId};
 
 pub(crate) fn run(graph: &mut Graph) -> bool {
     let nodes = graph.nodes();
@@ -55,19 +55,67 @@ pub(crate) fn run(graph: &mut Graph) -> bool {
     let mut remap: Vec<Option<ValueId>> = vec![None; old_len];
     let mut new_nodes: Vec<Node> = Vec::with_capacity(old_len);
 
-    for idx in units.into_iter().flatten() {
-        let node = &nodes[idx];
-        let remapped_inputs = node
-            .inputs
-            .iter()
-            .map(|v| remap[v.index()].expect("wide_schedule: input not yet placed"))
-            .collect();
-        remap[idx] = Some(ValueId::new(new_nodes.len()));
-        new_nodes.push(Node::new(node.op.clone(), remapped_inputs));
+    for unit in units {
+        if let Op::Round(round_id) = &nodes[unit.start].op {
+            emit_round_unit(nodes, unit, *round_id, &mut remap, &mut new_nodes);
+            continue;
+        }
+        for idx in unit {
+            let node = &nodes[idx];
+            let remapped_inputs = node
+                .inputs
+                .iter()
+                .map(|v| remap[v.index()].expect("wide_schedule: input not yet placed"))
+                .collect();
+            remap[idx] = Some(ValueId::new(new_nodes.len()));
+            new_nodes.push(Node::new(node.op.clone(), remapped_inputs));
+        }
     }
 
     graph.rebuild_nodes(new_nodes, &remap);
     true
+}
+
+/// Emits a `Round` and its `RoundResult` block with the round's slots re-ordered to follow the
+/// new position of their `MulLocal` operands.
+///
+/// The sort above moves `MulLocal` nodes individually, so two operands of one round can swap
+/// places. Codegen emits `MulLocal` instructions in node order and the round's operand table in
+/// slot order, and the VM requires the two to agree, so the slots must follow the operands. Every
+/// `RoundResult` keeps its own consumers: only its slot number changes.
+fn emit_round_unit(
+    nodes: &[Node],
+    unit: Range<usize>,
+    round_id: RoundId,
+    remap: &mut [Option<ValueId>],
+    new_nodes: &mut Vec<Node>,
+) {
+    let round_idx = unit.start;
+    let inputs: Vec<ValueId> = nodes[round_idx]
+        .inputs
+        .iter()
+        .map(|v| remap[v.index()].expect("wide_schedule: round operand not yet placed"))
+        .collect();
+    debug_assert_eq!(
+        inputs.len() + 1,
+        unit.len(),
+        "wide_schedule: a Round unit is the Round plus one RoundResult per slot"
+    );
+    // `order[new_slot] = old_slot`, sorted by where each operand now sits.
+    let mut order: Vec<usize> = (0..inputs.len()).collect();
+    order.sort_by_key(|&k| inputs[k]);
+
+    let round_new_id = ValueId::new(new_nodes.len());
+    remap[round_idx] = Some(round_new_id);
+    new_nodes.push(Node::new(
+        Op::Round(round_id),
+        order.iter().map(|&k| inputs[k]).collect(),
+    ));
+    for (new_slot, &old_slot) in order.iter().enumerate() {
+        let slot = u32::try_from(new_slot).expect("round has more than u32::MAX slots");
+        remap[round_idx + 1 + old_slot] = Some(ValueId::new(new_nodes.len()));
+        new_nodes.push(Node::new(Op::RoundResult(slot), vec![round_new_id]));
+    }
 }
 
 #[cfg(test)]
@@ -208,5 +256,72 @@ mod tests {
             .position(|n| matches!(n.op, Op::Round(_)))
             .expect("Round must survive reordering");
         assert!(matches!(graph.nodes()[round + 1].op, Op::RoundResult(0)));
+    }
+
+    /// Audit F-01: a public gadget result feeding one of two same-round secret products gives
+    /// that product a higher `full_level`, so the sort moves the other product's `MulLocal`
+    /// ahead of it. The round's slots must follow, and each result must keep its consumer.
+    #[test]
+    fn round_slots_follow_reordered_mul_locals() {
+        let nodes = vec![
+            Node::new(Op::Input(SignalIdx::new(2)), vec![]), // 0: secret a
+            Node::new(Op::Input(SignalIdx::new(3)), vec![]), // 1: secret b
+            Node::new(Op::Input(SignalIdx::new(4)), vec![]), // 2: secret c
+            Node::new(Op::Input(SignalIdx::new(5)), vec![]), // 3: secret d
+            Node::new(Op::Constant(Fr::from(0u64)), vec![]), // 4: public p
+            Node::new(Op::Gadget(GadgetId::new(0)), vec![ValueId::new(4)]), // 5: IsZero(p)
+            Node::new(Op::GadgetResult(0), vec![ValueId::new(5)]), // 6: z
+            Node::new(Op::Add, vec![ValueId::new(0), ValueId::new(6)]), // 7: a + z
+            Node::new(Op::Mul, vec![ValueId::new(7), ValueId::new(1)]), // 8: late = (a + z) * b
+            Node::new(Op::Mul, vec![ValueId::new(2), ValueId::new(3)]), // 9: early = c * d
+        ];
+        let mut graph = Graph::from_parts(GraphParts {
+            nodes,
+            outputs: vec![
+                (SignalIdx::new(0), ValueId::new(8)),
+                (SignalIdx::new(1), ValueId::new(9)),
+            ],
+            gadget_sites: vec![site(GadgetKind::IsZero)],
+            num_inputs: 4,
+            num_outputs: 2,
+            num_signals: 6,
+            ..Default::default()
+        });
+        super::super::mul_split::run(&mut graph);
+        round_schedule::run(&mut graph);
+        assert!(run(&mut graph), "the fixture must actually be reordered");
+
+        let nodes = graph.nodes();
+        let round = nodes
+            .iter()
+            .position(|n| matches!(n.op, Op::Round(_)))
+            .expect("one round");
+        assert_eq!(graph.round_slots(), vec![2]);
+
+        // The slots list the MulLocal operands in node (= emission) order.
+        let operands = &nodes[round].inputs;
+        assert!(operands.windows(2).all(|w| w[0] < w[1]), "{operands:?}");
+        let mul_locals: Vec<ValueId> = (0..nodes.len())
+            .filter(|&i| matches!(nodes[i].op, Op::MulLocal))
+            .map(ValueId::new)
+            .collect();
+        assert_eq!(operands, &mul_locals);
+
+        // Each output still reads the result slot of its own product.
+        for (signal, value) in graph.outputs() {
+            let Op::RoundResult(k) = nodes[value.index()].op else {
+                panic!("output {signal:?} is not a round result");
+            };
+            let mul_local = &nodes[operands[k as usize].index()];
+            let reads_public_sum = mul_local
+                .inputs
+                .iter()
+                .any(|v| matches!(nodes[v.index()].op, Op::Add));
+            assert_eq!(
+                reads_public_sum,
+                signal.index() == 0,
+                "output {signal:?} reads the wrong product"
+            );
+        }
     }
 }

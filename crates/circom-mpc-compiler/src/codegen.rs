@@ -443,6 +443,10 @@ struct Emitter {
     arena: Arena,
     slot: Vec<Option<Loc>>,
     out: Emission,
+    /// `MulLocal` nodes emitted since the last `Reshare`, in emission order. The VM queues each
+    /// `MulLocal` and requires the queue to equal the next round's operand table exactly, so
+    /// `emit_round` checks it here and a scheduling bug fails at compile time, not on every run.
+    pending_mul_locals: Vec<ValueId>,
 }
 
 impl Emitter {
@@ -473,6 +477,7 @@ impl Emitter {
             arena,
             slot: std::mem::take(&mut reservation.slot),
             out,
+            pending_mul_locals: Vec::new(),
         }
     }
 
@@ -523,6 +528,11 @@ impl Emitter {
             self.service_batches(nodes, i, schedule)?;
             i += 1;
         }
+        eyre::ensure!(
+            self.pending_mul_locals.is_empty(),
+            "codegen: {} MulLocal value(s) are never reshared by a following Round",
+            self.pending_mul_locals.len()
+        );
         Ok(())
     }
 
@@ -579,6 +589,7 @@ impl Emitter {
             bank: Bank::Local,
             index: dst,
         });
+        self.pending_mul_locals.push(ValueId::new(i));
         self.arena.free_if_dead(node.inputs[0], i, &mut self.slot);
         self.arena.free_if_dead(node.inputs[1], i, &mut self.slot);
         Ok(())
@@ -586,6 +597,15 @@ impl Emitter {
 
     fn emit_round(&mut self, nodes: &[Node], i: usize, round_id: RoundId) -> eyre::Result<()> {
         let node = &nodes[i];
+        eyre::ensure!(
+            self.pending_mul_locals == node.inputs,
+            "codegen: Round {} reshares {:?}, but the MulLocal values emitted since the previous \
+             round are {:?} - the VM would reject this program",
+            round_id.index(),
+            node.inputs,
+            self.pending_mul_locals
+        );
+        self.pending_mul_locals.clear();
         let operand_start =
             u32::try_from(self.out.round_operands.len()).expect("too many round operands");
         for &input in &node.inputs {
@@ -1049,6 +1069,55 @@ mod tests {
         let err = compile(&graph)
             .expect_err("compile should reject a Local value reaching anything but Reshare");
         assert!(err.to_string().contains("Local"), "{err}");
+    }
+
+    /// Two secret products reshared in one round, with the round's slots in the given order.
+    fn two_product_round(slot_order: [usize; 2]) -> Graph {
+        let mul_locals = [ValueId::new(4), ValueId::new(5)];
+        let nodes = vec![
+            Node::new(Op::Input(SignalIdx::new(2)), vec![]), // 0: a
+            Node::new(Op::Input(SignalIdx::new(3)), vec![]), // 1: b
+            Node::new(Op::Input(SignalIdx::new(4)), vec![]), // 2: c
+            Node::new(Op::Input(SignalIdx::new(5)), vec![]), // 3: d
+            Node::new(Op::MulLocal, vec![ValueId::new(0), ValueId::new(1)]), // 4: a*b
+            Node::new(Op::MulLocal, vec![ValueId::new(2), ValueId::new(3)]), // 5: c*d
+            Node::new(
+                Op::Round(RoundId::new(0)),
+                slot_order.iter().map(|&k| mul_locals[k]).collect(),
+            ), // 6
+            Node::new(Op::RoundResult(0), vec![ValueId::new(6)]), // 7
+            Node::new(Op::RoundResult(1), vec![ValueId::new(6)]), // 8
+        ];
+        let mut graph = Graph::from_parts(GraphParts {
+            nodes,
+            outputs: vec![
+                (SignalIdx::new(0), ValueId::new(7)),
+                (SignalIdx::new(1), ValueId::new(8)),
+            ],
+            signal_to_witness: (0..8).collect(),
+            input_list: vec![("in".to_owned(), 0, 4)],
+            num_inputs: 4,
+            num_outputs: 2,
+            num_signals: 8,
+            ..Default::default()
+        });
+        graph.set_num_rounds(1);
+        graph
+    }
+
+    #[test]
+    fn round_operands_in_mul_local_order_compile() {
+        compile(&two_product_round([0, 1])).expect("operand table matches MulLocal order");
+    }
+
+    /// Audit F-01: the VM rejects a round whose operand table is not in `MulLocal` emission
+    /// order. Codegen must catch that at compile time instead of emitting a program that fails on
+    /// every run.
+    #[test]
+    fn round_operands_out_of_mul_local_order_are_rejected() {
+        let err = compile(&two_product_round([1, 0]))
+            .expect_err("operand table disagrees with MulLocal order");
+        assert!(err.to_string().contains("MulLocal values emitted"), "{err}");
     }
 
     // --- Staged batching ---
