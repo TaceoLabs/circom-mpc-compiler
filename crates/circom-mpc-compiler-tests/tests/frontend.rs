@@ -94,3 +94,31 @@ fn input_list_offsets_are_zero_based_and_public_inputs_are_classified_public() {
         .collect();
     assert_eq!(public_names, vec!["a".to_owned()]);
 }
+
+/// Audit F-05: an `--mpc-public-input` name that matches no input used to be ignored silently,
+/// leaving the input secret without telling the user. It must be a compile error.
+#[test]
+fn unknown_mpc_public_input_is_rejected() {
+    let mut config = config();
+    config.mpc_public_inputs = vec!["nonexistent".to_owned()];
+    let msg = circom_mpc_compiler::compile(circuit_path("multiplier2"), &config)
+        .expect_err("an unknown --mpc-public-input name must not compile")
+        .to_string();
+    assert!(
+        msg.contains("--mpc-public-input `nonexistent` is not an input of the main component"),
+        "expected the unknown-input error, got: {msg}"
+    );
+}
+
+#[test]
+fn known_mpc_public_input_is_accepted() {
+    let mut config = config();
+    config.mpc_public_inputs = vec!["a".to_owned()];
+    let program = circom_mpc_compiler::compile(circuit_path("multiplier2"), &config)
+        .expect("`a` is an input of multiplier2");
+    assert_eq!(
+        program.statistics().multiplication_rounds,
+        0,
+        "a public factor needs no reshare"
+    );
+}

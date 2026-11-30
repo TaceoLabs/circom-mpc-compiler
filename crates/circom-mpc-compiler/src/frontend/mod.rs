@@ -182,6 +182,19 @@ pub(crate) fn build_graph(file: String, config: &CompilerConfig) -> Result<ir::G
         "input_list sizes must cover exactly the declared inputs"
     );
 
+    // An unknown name used to be ignored, silently leaving the input secret (audit F-05).
+    for name in &mpc_public_inputs {
+        eyre::ensure!(
+            input_list.iter().any(|(input, _, _)| input == name),
+            "--mpc-public-input `{name}` is not an input of the main component (inputs: {})",
+            input_list
+                .iter()
+                .map(|(input, _, _)| format!("`{input}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+
     let mut compiled_graphs = FxHashMap::default();
     let main_graph_compiler = GraphCompiler::new(
         main_template,

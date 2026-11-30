@@ -53,7 +53,7 @@ circom-mpc-compile circuits/multiplier3.circom -l circuits/node_modules/ --opt 2
 | `-o, --output <FILE>` | Output path. Defaults to `<circuit stem>.cmpc` in the current directory. |
 | `--config <TOML>` | TOML file deserialized into `CompilerConfig` (`crates/circom-mpc-compiler/src/lib.rs`). Other flags override it. |
 | `-l, --link-library <DIR>` | Directory to resolve circom `include`s against. Repeatable. |
-| `--mpc-public-input <NAME>` | Input every MPC party holds in cleartext though it is not SNARK-public. Repeatable. |
+| `--mpc-public-input <NAME>` | Input every MPC party holds in cleartext though it is not SNARK-public. Must name an input of the main component. Repeatable. |
 | `--opt <0\|1\|2>` | IR optimization level. Separate from circom's constraint simplification, which always runs at `--O2`. |
 | `--circom-version <VERSION>` | Circom pragma version to compile against. |
 | `--inspect` | Run an additional check over the produced constraints. |
