@@ -665,13 +665,16 @@ impl Program {
         );
         let mut seen_signal_names =
             std::collections::HashSet::with_capacity(self.input_signals.len());
+        let mut covered = vec![false; self.num_inputs];
         for signal in &self.input_signals {
+            let end = signal.offset.checked_add(signal.size);
             eyre::ensure!(
-                signal.offset + signal.size <= self.num_inputs,
-                "input signal `{}` occupies {}..{}, out of range for {} inputs",
+                end.is_some_and(|end| end <= self.num_inputs),
+                "input signal `{}` occupies {}..{}+{}, out of range for {} inputs",
                 signal.name,
                 signal.offset,
-                signal.offset + signal.size,
+                signal.offset,
+                signal.size,
                 self.num_inputs
             );
             eyre::ensure!(
@@ -679,6 +682,20 @@ impl Program {
                 "input signal name `{}` is declared more than once",
                 signal.name
             );
+            // Sizes sum to `num_inputs`, so no overlap also means every input is covered by
+            // exactly one signal - which `inputs::flatten_named` relies on (audit S-05).
+            for (input, seen) in covered[signal.offset..signal.offset + signal.size]
+                .iter_mut()
+                .enumerate()
+            {
+                eyre::ensure!(
+                    !*seen,
+                    "input signal `{}` overlaps another signal at input {}",
+                    signal.name,
+                    signal.offset + input
+                );
+                *seen = true;
+            }
         }
         Ok(())
     }
@@ -1025,5 +1042,41 @@ mod tests {
         parts.witness_sources[0] = WitnessSource::Zero;
         let err = Program::new(parts).expect_err("a Zero constant-1 witness entry is malformed");
         assert!(err.to_string().contains("reserved constant one"), "{err}");
+    }
+
+    fn with_input_signals(signals: &[(&str, usize, usize)]) -> eyre::Result<Program> {
+        let mut parts = poseidon_budget_program(Bank::Public, 1, 1).into_parts();
+        parts.num_inputs = 3;
+        parts.input_domains = vec![Bank::Public; 3];
+        parts.input_signals = signals
+            .iter()
+            .map(|&(name, offset, size)| InputSignal {
+                name: name.to_owned(),
+                offset,
+                size,
+            })
+            .collect();
+        Program::new(parts)
+    }
+
+    #[test]
+    fn accepts_disjoint_input_signals() {
+        with_input_signals(&[("a", 0, 1), ("b", 1, 2)]).expect("disjoint signals cover all inputs");
+    }
+
+    /// Audit S-05: sizes summing to `num_inputs` used to be enough, so overlapping signals left
+    /// an input uncovered and named-input flattening panicked on it.
+    #[test]
+    fn rejects_overlapping_input_signals() {
+        let err = with_input_signals(&[("a", 0, 2), ("b", 1, 1)])
+            .expect_err("`b` overlaps `a` and input 2 is uncovered");
+        assert!(err.to_string().contains("overlaps another signal"), "{err}");
+    }
+
+    #[test]
+    fn rejects_an_input_signal_whose_end_overflows() {
+        let err =
+            with_input_signals(&[("a", usize::MAX, 3)]).expect_err("offset + size overflows usize");
+        assert!(err.to_string().contains("out of range"), "{err}");
     }
 }

@@ -105,11 +105,12 @@ where
     }) {
         eyre::bail!("supplied input `{stale}` is not declared by this circuit");
     }
-    Ok(flat
-        .into_iter()
+    // `Program::new` rejects overlapping or gapped signal tables, so this cannot fail for a
+    // validated program; it is an error rather than a panic all the same.
+    flat.into_iter()
         .enumerate()
-        .map(|(i, v)| v.unwrap_or_else(|| panic!("input {i} has no declared signal covering it")))
-        .collect())
+        .map(|(i, v)| v.ok_or_else(|| eyre::eyre!("input {i} has no declared signal covering it")))
+        .collect()
 }
 
 impl<S: Clone> InputValues<S> for BTreeMap<String, Vec<InputValue<S>>> {
