@@ -457,3 +457,49 @@ fn precomputed_poseidon2_promotes_a_public_input_to_a_trivial_share() {
         plain_witness("gadget_poseidon2_mixed_domain_test", &values)
     );
 }
+
+/// Audit F-01: a public gadget result feeding one of two same-round secret products used to make
+/// `wide_schedule` reorder the round's `MulLocal`s without its operand table, so the VM rejected
+/// the program on every run. It must run, and rep3 must agree with plain and with circom.
+#[test]
+fn reordered_round_operands_run_under_plain_and_rep3() {
+    for opt_level in [
+        circom_mpc_compiler::OptLevel::O0,
+        circom_mpc_compiler::OptLevel::O1,
+        circom_mpc_compiler::OptLevel::O2,
+    ] {
+        let mut config = config();
+        config.opt_level = opt_level;
+        let program =
+            circom_mpc_compiler::compile(circuit_path("wide_schedule_round_order"), &config)
+                .unwrap();
+        assert_eq!(program.statistics().multiplication_rounds, 1);
+        assert_eq!(program.statistics().multiplication_elements, 2);
+
+        // [p, a, b, c, d]; o = [(a + (p == 0)) * b, c * d]
+        for (values, expected) in [
+            ([0u64, 3, 5, 7, 11], [20u64, 77]),
+            ([9, 3, 5, 7, 11], [15, 77]),
+            ([0, 0, 2, 0, 4], [2, 0]),
+        ] {
+            let values = values.map(Fr::from);
+            let plain = {
+                let inputs = program.classify_inputs(&values, |v| v);
+                Vm::plain(&program)
+                    .run(&inputs)
+                    .unwrap_or_else(|e| panic!("{opt_level:?}: plain run failed: {e:?}"))
+                    .into_full()
+            };
+            assert_eq!(
+                &plain[1..3],
+                &expected.map(Fr::from),
+                "{opt_level:?} {values:?}"
+            );
+            assert_eq!(
+                run_witness(&program, &values),
+                plain,
+                "{opt_level:?} {values:?}"
+            );
+        }
+    }
+}
