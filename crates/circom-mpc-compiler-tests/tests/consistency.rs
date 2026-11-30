@@ -1,0 +1,143 @@
+//! `Vm::run_checked`: before executing, the three parties compare a digest of the program and the
+//! public inputs, and every party aborts if any of them disagrees (audit S-01). `Vm::run` stays
+//! unchecked.
+use ark_bn254::Fr;
+use circom_mpc_compiler::CompilerConfig;
+use circom_mpc_compiler_tests::fixtures::rep3::{
+    run_checked_per_party, run_witness, run_witness_counted, run_witness_counted_checked,
+};
+use circom_mpc_vm::{Program, Vm};
+
+mod common;
+
+use common::{circuit_path, libs_path};
+
+fn compile(circuit: &str) -> Program {
+    let mut config = CompilerConfig::default();
+    config.link_library.push(libs_path());
+    circom_mpc_compiler::compile(circuit_path(circuit), &config).unwrap()
+}
+
+fn fr(values: [u64; 2]) -> [Fr; 2] {
+    values.map(Fr::from)
+}
+
+/// Asserts that every party aborted with the consistency error, i.e. no party went on to execute.
+fn assert_all_abort(results: [eyre::Result<impl std::fmt::Debug>; 3]) {
+    for (party, result) in results.into_iter().enumerate() {
+        let err = result.expect_err("every party must abort when any party disagrees");
+        assert!(
+            err.to_string().contains("consistency check failed"),
+            "party {party}: {err}"
+        );
+    }
+}
+
+#[test]
+fn agreeing_parties_get_the_same_witness_as_an_unchecked_run() {
+    let program = compile("multiplier2_public");
+    let values = fr([4, 10]);
+    let results = run_checked_per_party([&program; 3], [&values; 3]);
+    for result in &results {
+        assert!(result.is_ok(), "{result:?}");
+    }
+    let [w0, w1, w2] = results.map(Result::unwrap);
+    let mut checked = w0.public_inputs.clone();
+    checked.extend(mpc_core::protocols::rep3::combine_field_elements(
+        &w0.witness,
+        &w1.witness,
+        &w2.witness,
+    ));
+    assert_eq!(checked, run_witness(&program, &values));
+    assert_eq!(checked[1], Fr::from(40u64));
+}
+
+#[test]
+fn a_party_with_a_different_public_input_aborts_every_party() {
+    let program = compile("multiplier2_public");
+    let honest = fr([4, 10]);
+    // Party 2 was configured with a = 5. The secret `b` is shared identically.
+    let deviating = fr([5, 10]);
+    assert_all_abort(run_checked_per_party(
+        [&program; 3],
+        [&honest, &honest, &deviating],
+    ));
+}
+
+#[test]
+fn a_party_with_a_different_program_aborts_every_party() {
+    let program = compile("multiplier2_public");
+    let other = compile("multiplier2_public_offset");
+    assert_ne!(program.digest(), other.digest());
+    let values = fr([4, 10]);
+    assert_all_abort(run_checked_per_party(
+        [&program, &other, &program],
+        [&values; 3],
+    ));
+}
+
+/// The unchecked path really does not catch it: the mismatch runs to completion. This is why
+/// `run_checked` exists.
+#[test]
+fn unchecked_run_does_not_detect_a_different_public_input() {
+    use circom_mpc_compiler_tests::fixtures::rep3::share_inputs;
+    use mpc_core::protocols::rep3::{Rep3State, conversion::A2BType};
+    use mpc_net::local::LocalNetwork;
+
+    let program = compile("multiplier2_public");
+    let honest = fr([4, 10]);
+    let deviating = fr([5, 10]);
+    let shares = share_inputs(&program, &honest);
+    let values = [&honest, &honest, &deviating];
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = LocalNetwork::new(3)
+            .into_iter()
+            .enumerate()
+            .map(|(party, net)| {
+                let (program, shares) = (&program, &shares);
+                scope.spawn(move || {
+                    let mut state = Rep3State::new(&net, A2BType::default()).unwrap();
+                    let vm = Vm::rep3(program, &net, &mut state).unwrap();
+                    let inputs = program
+                        .classify_inputs(values[party], |_| shares[0][party])
+                        .unwrap();
+                    vm.run(&inputs)
+                })
+            })
+            .collect();
+        for handle in handles {
+            assert!(handle.join().unwrap().is_ok(), "the unchecked run succeeds");
+        }
+    });
+}
+
+#[test]
+fn the_check_costs_exactly_one_round() {
+    let program = compile("multiplier2_public");
+    let values = fr([4, 10]);
+    let (unchecked, _, unchecked_rounds) = run_witness_counted(&program, &values);
+    let (checked, _, checked_rounds) = run_witness_counted_checked(&program, &values);
+    assert_eq!(checked, unchecked);
+    assert_eq!(checked_rounds, unchecked_rounds.map(|rounds| rounds + 1));
+}
+
+#[test]
+fn plain_run_checked_matches_run() {
+    let program = compile("multiplier2_public");
+    let inputs = program.classify_inputs(&fr([4, 10]), |v| v).unwrap();
+    let checked = Vm::plain(&program)
+        .run_checked(&inputs)
+        .unwrap()
+        .into_full();
+    let unchecked = Vm::plain(&program).run(&inputs).unwrap().into_full();
+    assert_eq!(checked, unchecked);
+}
+
+#[test]
+fn program_digest_survives_a_serialization_round_trip() {
+    let program = compile("multiplier2_public");
+    let mut bytes = Vec::new();
+    program.write(&mut bytes).unwrap();
+    let read = Program::read(&mut bytes.as_slice()).unwrap();
+    assert_eq!(read.digest(), program.digest());
+}

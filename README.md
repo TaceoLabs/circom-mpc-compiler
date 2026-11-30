@@ -116,9 +116,15 @@ Fingerprinting template sources was tried and rejected: it broke on every librar
 vendored edit, while only guarding against a mistake that already fails at proof verification
 (trusted-circuit threat model).
 
+**Cross-party consistency.** `Vm::run_checked` first runs `Vm::check_consistency`: the parties
+compare a SHA-256 digest of the program bytecode and every public input in one 32-byte round, and
+all of them abort before touching any secret if one disagrees. `Vm::run` skips the check; use it
+only if program and public inputs are agreed on by other means.
+
 **Not yet implemented.**
 
-- Authenticating and binding the program, circuit and zkey.
+- Authenticating the program, circuit and zkey against each other (the parties only check that
+  they agree on the program, not that it matches the circuit or zkey).
 - An auditable reveal manifest.
 - Semantic bytecode validation (initialization, unique input bindings, schedule consumption).
 - Cleartext checking of `assert(...)`, `===` and Num2Bits range constraints. MPC execution cannot

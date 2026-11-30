@@ -206,6 +206,48 @@ impl<'p, D: VmDriver> Vm<'p, D> {
         self.finish_witness(&inputs)
     }
 
+    /// [`Vm::check_consistency`] followed by [`Vm::run`]: confirms that every party holds the
+    /// same program and the same public inputs, then executes.
+    ///
+    /// Costs one extra communication round of 32 bytes per link. Prefer this over [`Vm::run`]
+    /// unless the parties already agree on program and public inputs by other means.
+    ///
+    /// # Errors
+    ///
+    /// Everything [`Vm::check_consistency`] and [`Vm::run`] return.
+    pub fn run_checked<I: InputValues<D::Share> + ?Sized>(
+        mut self,
+        inputs: &I,
+    ) -> eyre::Result<Witness<D::Share>> {
+        self.check_consistency(inputs)?;
+        self.run(inputs)
+    }
+
+    /// Confirms that every party is about to run the same program on the same public inputs.
+    ///
+    /// Each party hashes its [`Program::digest`] together with the index and value of every
+    /// public input (and the index of every secret one) and compares the result with both peers
+    /// in a single round. Nothing secret enters the digest, and no input is loaded before the
+    /// check, so a mismatch aborts every party before any secret is touched. A single-party
+    /// driver has nothing to compare and always succeeds.
+    ///
+    /// Without this check, a party configured with a different program or a different value
+    /// for a public input (`--mpc-public-input` included) silently produces an inconsistent
+    /// sharing and a wrong witness (audit S-01).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `inputs` doesn't match the program's declared inputs, a peer's digest
+    /// differs, or the exchange fails.
+    pub fn check_consistency<I: InputValues<D::Share> + ?Sized>(
+        &mut self,
+        inputs: &I,
+    ) -> eyre::Result<()> {
+        let inputs = inputs.as_inputs(self.program)?;
+        let digest = consistency_digest(self.program, &inputs)?;
+        self.driver.check_agreement(digest)
+    }
+
     fn initialize_inputs(&mut self, inputs: &[InputValue<D::Share>]) -> eyre::Result<()> {
         let slots = self.program.slots();
         self.public = SlotBank(vec![Fr::zero(); slots.public as usize]);
@@ -631,6 +673,35 @@ impl<'p, D: VmDriver> Vm<'p, D> {
         }
         Ok(())
     }
+}
+
+/// The value [`Vm::check_consistency`] compares across parties: SHA-256 over a domain tag, the
+/// program digest, and every input's index with its value if public.
+fn consistency_digest<S>(program: &Program, inputs: &[InputValue<S>]) -> eyre::Result<[u8; 32]> {
+    use ark_ff::{BigInteger, PrimeField};
+    use sha2::{Digest, Sha256};
+
+    eyre::ensure!(
+        inputs.len() == program.num_inputs(),
+        "expected {} inputs, got {}",
+        program.num_inputs(),
+        inputs.len()
+    );
+    let mut hasher = Sha256::new();
+    hasher.update(b"taceo-circom-mpc-vm/consistency/v1\0");
+    hasher.update(program.digest());
+    hasher.update((inputs.len() as u64).to_le_bytes());
+    for (index, input) in inputs.iter().enumerate() {
+        hasher.update((index as u64).to_le_bytes());
+        match input {
+            InputValue::Public(value) => {
+                hasher.update([1]);
+                hasher.update(value.into_bigint().to_bytes_le());
+            }
+            InputValue::Secret(_) => hasher.update([0]),
+        }
+    }
+    Ok(hasher.finalize().into())
 }
 
 impl<'p> Vm<'p, PlainDriver> {
