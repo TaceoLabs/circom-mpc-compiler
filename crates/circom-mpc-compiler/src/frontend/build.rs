@@ -515,6 +515,8 @@ impl<'a> GraphCompiler<'a> {
         }
     }
 
+    /// Address arithmetic is checked: an overflow or underflow panics in every build profile
+    /// instead of wrapping to a wrong signal index in release builds (audit S-04).
     pub(crate) fn get_constant_value(&self, inst: &Instruction) -> usize {
         match inst {
             Instruction::Value(value_bucket) => match value_bucket.parse_as {
@@ -546,7 +548,8 @@ impl<'a> GraphCompiler<'a> {
                 OperatorType::MulAddress => {
                     assert_eq!(compute_bucket.stack.len(), 2, "mul is a bin op");
                     self.get_constant_value(&compute_bucket.stack[0])
-                        * self.get_constant_value(&compute_bucket.stack[1])
+                        .checked_mul(self.get_constant_value(&compute_bucket.stack[1]))
+                        .expect("constant address computation overflows usize")
                 }
                 OperatorType::ToAddress => {
                     assert_eq!(compute_bucket.stack.len(), 1, "to address is a unary op");
@@ -561,17 +564,20 @@ impl<'a> GraphCompiler<'a> {
                 OperatorType::Sub => {
                     assert_eq!(compute_bucket.stack.len(), 2, "sub is a bin op");
                     self.get_constant_value(&compute_bucket.stack[0])
-                        - self.get_constant_value(&compute_bucket.stack[1])
+                        .checked_sub(self.get_constant_value(&compute_bucket.stack[1]))
+                        .expect("constant address computation underflows usize")
                 }
                 OperatorType::AddAddress | OperatorType::Add => {
                     assert_eq!(compute_bucket.stack.len(), 2, "add is a bin op");
                     self.get_constant_value(&compute_bucket.stack[0])
-                        + self.get_constant_value(&compute_bucket.stack[1])
+                        .checked_add(self.get_constant_value(&compute_bucket.stack[1]))
+                        .expect("constant address computation overflows usize")
                 }
                 OperatorType::Mod => {
                     assert_eq!(compute_bucket.stack.len(), 2, "mod is a bin op");
                     self.get_constant_value(&compute_bucket.stack[0])
-                        % self.get_constant_value(&compute_bucket.stack[1])
+                        .checked_rem(self.get_constant_value(&compute_bucket.stack[1]))
+                        .expect("constant address computation takes a remainder by zero")
                 }
                 x => panic!(
                     "compute for constant must be add/mul address but is {}",
