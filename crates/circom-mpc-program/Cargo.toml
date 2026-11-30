@@ -13,6 +13,7 @@ publish.workspace = true
 ark-bn254.workspace = true
 ark-serialize.workspace = true
 eyre.workspace = true
+sha2.workspace = true
 
 [lints]
 workspace = true

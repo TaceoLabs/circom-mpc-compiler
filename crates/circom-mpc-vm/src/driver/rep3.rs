@@ -6,7 +6,9 @@ use ark_bn254::Fr;
 use circom_mpc_program::Program;
 use mpc_core::{
     MpcState,
-    protocols::rep3::{self, Rep3PrimeFieldShare, Rep3State},
+    protocols::rep3::{
+        self, Rep3PrimeFieldShare, Rep3State, id::PartyID, network::Rep3NetworkExt as _,
+    },
 };
 use mpc_net::Network;
 
@@ -50,6 +52,26 @@ impl<N: Network> VmDriver for Rep3Driver<'_, N> {
 
     fn finish(&mut self) -> eyre::Result<()> {
         self.poseidon2.ensure_consumed()
+    }
+
+    /// One broadcast round of 32 bytes per link: send `digest` to both peers and compare theirs.
+    /// Every party that sees a mismatch aborts, so a single disagreeing party stops all three.
+    fn check_agreement(&mut self, digest: [u8; 32]) -> eyre::Result<()> {
+        let (prev, next) = self.net.broadcast(digest)?;
+        let id = PartyID::try_from(self.net.id())?;
+        let disagreeing: Vec<usize> = [(id.prev(), prev), (id.next(), next)]
+            .into_iter()
+            .filter(|(_, peer)| *peer != digest)
+            .map(|(party, _)| usize::from(party))
+            .collect();
+        eyre::ensure!(
+            disagreeing.is_empty(),
+            "consistency check failed: party {} disagrees with {:?} on the program or the public \
+             inputs",
+            self.net.id(),
+            disagreeing
+        );
+        Ok(())
     }
 
     fn promote(&mut self, value: Fr) -> Self::Share {

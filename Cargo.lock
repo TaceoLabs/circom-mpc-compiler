@@ -798,6 +798,7 @@ dependencies = [
  "ark-ff 0.6.0",
  "co-circom-types",
  "co-groth16",
+ "eyre",
  "mpc-core",
  "mpc-net",
  "rand 0.8.8",
@@ -3327,6 +3328,7 @@ dependencies = [
  "ark-bn254",
  "ark-serialize 0.6.0",
  "eyre",
+ "sha2",
 ]
 
 [[package]]
@@ -3341,6 +3343,7 @@ dependencies = [
  "num-bigint",
  "rand 0.8.8",
  "rayon",
+ "sha2",
  "taceo-circom-mpc-program",
 ]
 

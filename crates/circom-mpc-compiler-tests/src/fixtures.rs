@@ -95,6 +95,62 @@ pub mod rep3 {
         program: &Program,
         values: &[Fr],
     ) -> (Vec<Fr>, [usize; 3], [usize; 3]) {
+        run_counted(program, values, false)
+    }
+
+    /// [`run_witness_counted`] through [`Vm::run_checked`], so online rounds include the
+    /// cross-party consistency check.
+    pub fn run_witness_counted_checked(
+        program: &Program,
+        values: &[Fr],
+    ) -> (Vec<Fr>, [usize; 3], [usize; 3]) {
+        run_counted(program, values, true)
+    }
+
+    /// Runs [`Vm::run_checked`] on three parties, where party `i` uses `programs[i]` and the
+    /// public inputs in `values[i]`. Secret inputs are shared from `values[0]` according to
+    /// `programs[0]`, so all three programs must declare the same input domains. Returns each
+    /// party's own result, so a test can check that every party aborts.
+    pub fn run_checked_per_party(
+        programs: [&Program; 3],
+        values: [&[Fr]; 3],
+    ) -> [eyre::Result<circom_mpc_vm::Witness<Rep3PrimeFieldShare<Fr>>>; 3] {
+        let shares = share_inputs(programs[0], values[0]);
+        let networks = LocalNetwork::new(3);
+        let results: Vec<_> = std::thread::scope(|scope| {
+            networks
+                .into_iter()
+                .enumerate()
+                .map(|(party, net)| {
+                    let shares = &shares;
+                    scope.spawn(move || {
+                        let program = programs[party];
+                        let mut state = Rep3State::new(&net, A2BType::default())?;
+                        let vm = Vm::rep3(program, &net, &mut state)?;
+                        let mut next = 0;
+                        let inputs = program.classify_inputs(values[party], |_v| {
+                            let s = shares[next][party];
+                            next += 1;
+                            s
+                        })?;
+                        vm.run_checked(&inputs)
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|h| h.join().unwrap())
+                .collect()
+        });
+        results
+            .try_into()
+            .unwrap_or_else(|_| unreachable!("exactly three parties"))
+    }
+
+    fn run_counted(
+        program: &Program,
+        values: &[Fr],
+        checked: bool,
+    ) -> (Vec<Fr>, [usize; 3], [usize; 3]) {
         use circom_mpc_vm::counting_net::CountingNet;
 
         let shares = share_inputs(program, values);
@@ -122,7 +178,11 @@ pub mod rep3 {
                                 s
                             })
                             .unwrap();
-                        let witness = vm.run(&inputs).unwrap();
+                        let witness = if checked {
+                            vm.run_checked(&inputs).unwrap()
+                        } else {
+                            vm.run(&inputs).unwrap()
+                        };
                         (witness, preparation, net.rounds())
                     })
                 })

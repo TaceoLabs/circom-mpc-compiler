@@ -27,6 +27,19 @@ pub trait VmDriver {
     /// a real rep3 driver.
     type Share: Clone + Default;
 
+    /// Confirms that every party is about to run with the same `digest` (see
+    /// [`crate::Vm::check_consistency`]). Called before any input is read.
+    ///
+    /// The default is a no-op: a single-party driver has nobody to disagree with.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a peer's digest differs, or the exchange itself fails.
+    fn check_agreement(&mut self, digest: [u8; 32]) -> eyre::Result<()> {
+        let _ = digest;
+        Ok(())
+    }
+
     /// Runs once, on the success path, at the end of [`crate::Vm::run`] - a one-shot driver (e.g.
     /// rep3, whose Poseidon2 mask pool must never be reused) performs its fallible consistency
     /// checks here. The default is a no-op. Never called on an execution error or a panic: `Vm` is

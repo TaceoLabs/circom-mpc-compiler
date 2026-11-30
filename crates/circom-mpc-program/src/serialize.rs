@@ -512,6 +512,22 @@ fn read_witness_sources<R: Read>(
 }
 
 impl Program {
+    /// SHA-256 over this program's [`Program::write`] encoding. Two programs with the same
+    /// digest encode to the same bytes, so the digest identifies the exact bytecode, tables and
+    /// constants a party is about to run.
+    ///
+    /// # Panics
+    ///
+    /// Never for a program built by [`Program::new`] or read back by [`Program::read`]: hashing
+    /// cannot fail, and `write` only fails on I/O errors.
+    #[must_use]
+    pub fn digest(&self) -> [u8; 32] {
+        let mut hasher = sha2::Sha256::default();
+        self.write(&mut hasher)
+            .expect("writing a validated program into a hasher cannot fail");
+        sha2::Digest::finalize(hasher).into()
+    }
+
     /// Serializes this program. See the module doc for the exact format.
     ///
     /// # Errors
