@@ -93,6 +93,29 @@ Run `just` to list all recipes. Those used in CI:
 **Trusted inputs.** The circuit source, compiled VM program and zkey are assumed authentic and
 mutually matching. MPC public inputs and every `TACEO_REVEAL` site are reviewed as part of that set.
 
+**Gadget substitution (by design).** Templates named `Num2Bits`, `IsZero`, `AliasCheck`,
+`Poseidon2` and `TACEO_REVEAL` are replaced by built-in MPC gadgets and their bodies are never
+compiled. They are matched **by name only**, so circomlib and `@taceo/circom-lib` circuits compile
+unchanged however the libraries are packaged (`circomlib`, `@circomlib/...`, vendored copies, any
+package manager layout). Consequences, accepted deliberately:
+
+- A circuit that defines its *own* template with one of these names gets the built-in gadget
+  instead of its body. Witness extension does not fail; the proof is still generated against the
+  circuit's own R1CS, so a witness that violates those constraints yields a proof that does not
+  verify. Soundness is unaffected (nothing outside the R1CS can be proven), but the MPC run is
+  wasted.
+- To make this visible, every substitution is logged during compilation with the file the template
+  came from (`circom-mpc-compile` shows these at its default `info` level). A **warning** is logged
+  when that file is not the library's usual one (`bitify.circom`, `comparators.circom`,
+  `aliascheck.circom`, `poseidon2.circom`, `reveal.circom`). Only the file name is compared,
+  because circom records canonicalized paths that depend on packaging. The warning never fails
+  the compile. `compile_with_report` returns the same list programmatically.
+- Rename your own template if it is not meant to be the gadget.
+
+Fingerprinting template sources was tried and rejected: it broke on every library upgrade, fork or
+vendored edit, while only guarding against a mistake that already fails at proof verification
+(audit F-03, severity Low, trusted-circuit threat model).
+
 **Not yet implemented.**
 
 - Authenticating and binding the program, circuit and zkey.

@@ -122,3 +122,84 @@ fn known_mpc_public_input_is_accepted() {
         "a public factor needs no reshare"
     );
 }
+
+/// Gadget substitution is reported, not hidden (audit F-03): every replaced template is listed
+/// with the file it came from. The genuine circomlib / `@taceo/circom-lib` templates all come
+/// from their expected file, so none of them triggers the warning.
+#[test]
+fn library_gadgets_are_reported_from_their_expected_files() {
+    let mut seen = std::collections::BTreeSet::new();
+    for circuit in [
+        "gadget_staged_test",
+        "gadget_num2bits_test",
+        "gadget_aliascheck_test",
+        "gadget_poseidon2_test",
+        "gadget_isequal_reveal_test",
+    ] {
+        let (_, substitutions) =
+            circom_mpc_compiler::compile_with_report(circuit_path(circuit), &config())
+                .unwrap_or_else(|e| panic!("{circuit} compiles: {e}"));
+        assert!(!substitutions.is_empty(), "{circuit} uses gadgets");
+        for substitution in substitutions {
+            assert!(
+                substitution.from_expected_file,
+                "{circuit}: a library template must come from its usual file: {substitution:?}"
+            );
+            let file = substitution
+                .file
+                .as_ref()
+                .expect("the defining file is known");
+            assert_eq!(
+                file.file_name().and_then(|name| name.to_str()),
+                Some(substitution.expected_file),
+                "{circuit}: {substitution:?}"
+            );
+            seen.insert(substitution.template);
+        }
+    }
+    assert_eq!(
+        seen.into_iter().collect::<Vec<_>>(),
+        [
+            "AliasCheck",
+            "IsZero",
+            "Num2Bits",
+            "Poseidon2",
+            "TACEO_REVEAL"
+        ],
+        "every gadget template is covered"
+    );
+}
+
+/// The audit's reproducer: a user template called `Num2Bits` with an MSB-first body. It is still
+/// substituted (the compiler matches gadgets by name, see the README), but flagged because it is
+/// not defined in circomlib's `bitify.circom`.
+#[test]
+fn own_template_with_a_gadget_name_is_flagged() {
+    let (_, substitutions) = circom_mpc_compiler::compile_with_report(
+        circuit_path("gadget_name_collision_test"),
+        &config(),
+    )
+    .expect("the substituted template compiles");
+    assert_eq!(substitutions.len(), 1, "{substitutions:?}");
+    let substitution = &substitutions[0];
+    assert_eq!(substitution.template, "Num2Bits");
+    assert_eq!(substitution.gadget, "Num2Bits { n: 4 }");
+    assert_eq!(substitution.expected_file, "bitify.circom");
+    assert!(!substitution.from_expected_file, "{substitution:?}");
+    let file = substitution
+        .file
+        .as_ref()
+        .expect("the defining file is known");
+    assert_eq!(
+        file.file_name().and_then(|name| name.to_str()),
+        Some("gadget_name_collision_test.circom")
+    );
+}
+
+#[test]
+fn circuit_without_gadgets_reports_no_substitution() {
+    let (_, substitutions) =
+        circom_mpc_compiler::compile_with_report(circuit_path("multiplier2"), &config())
+            .expect("multiplier2 compiles");
+    assert!(substitutions.is_empty(), "{substitutions:?}");
+}
