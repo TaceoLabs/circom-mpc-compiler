@@ -76,6 +76,7 @@ ignore = [
     { id = "RUSTSEC-2024-0388", reason = "derivative crate is unmaintained, but arkworks is still using it." },
     { id = "RUSTSEC-2026-0194", reason = "quick-xml is used only at build time by vectoreyes to parse its vendored Intel intrinsics XML; it never parses runtime or untrusted input." },
     { id = "RUSTSEC-2026-0195", reason = "quick-xml is used only at build time by vectoreyes to parse its vendored Intel intrinsics XML; it never parses runtime or untrusted input." },
+    { id = "RUSTSEC-2026-0542", reason = "humantime is an unmaintained (not vulnerable) transitive dependency of co-snarks' mpc-net, via humantime-serde for parsing duration fields in network configs; no maintained release exists to upgrade to." },
 ]
 # If this is true, then cargo deny will use the git executable to fetch advisory database.
 # If this is false, then it uses a built-in git library.
