@@ -8,10 +8,13 @@
 
 mod build;
 mod fold;
+mod gadget_substitution;
+
+pub use gadget_substitution::GadgetSubstitution;
 mod inline;
 mod unroll;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use ark_bn254::Fr;
 use ark_ff::{BigInteger, PrimeField};
@@ -124,9 +127,14 @@ fn build_circuit(
     ))
 }
 
-/// Parses `file` all the way down to a flat (but not yet garbage-collected) [`ir::Graph`].
-pub(crate) fn build_graph(file: String, config: &CompilerConfig) -> Result<ir::Graph> {
+/// Parses `file` all the way down to a flat (but not yet garbage-collected) [`ir::Graph`], along
+/// with every template that was replaced by a built-in gadget.
+pub(crate) fn build_graph(
+    file: String,
+    config: &CompilerConfig,
+) -> Result<(ir::Graph, Vec<GadgetSubstitution>)> {
     let program_archive = get_program_archive(file, config)?;
+    let gadget_files = gadget_substitution::defining_files(&program_archive);
     let public_inputs = program_archive.public_inputs.clone();
     let mpc_public_inputs = config.mpc_public_inputs.clone();
     let (mut circuit, signal_spans) = build_circuit(program_archive, config)?;
@@ -196,6 +204,7 @@ pub(crate) fn build_graph(file: String, config: &CompilerConfig) -> Result<ir::G
     }
 
     let mut compiled_graphs = FxHashMap::default();
+    let mut substituted = BTreeSet::new();
     let main_graph_compiler = GraphCompiler::new(
         main_template,
         &mut templates,
@@ -203,8 +212,10 @@ pub(crate) fn build_graph(file: String, config: &CompilerConfig) -> Result<ir::G
         &constant_table,
         &signal_spans,
         config.precomputed_gadgets,
+        &mut substituted,
     );
     let main_template_graph = main_graph_compiler.parse()?;
+    let substitutions = gadget_substitution::report(&substituted, &gadget_files);
 
     let mut nodes = Vec::with_capacity(main_template_graph.nodes.len());
     let mut outputs = Vec::new();
@@ -219,7 +230,7 @@ pub(crate) fn build_graph(file: String, config: &CompilerConfig) -> Result<ir::G
         &FxHashMap::default(),
     );
 
-    Ok(ir::Graph::from_parts(GraphParts {
+    let graph = ir::Graph::from_parts(GraphParts {
         nodes,
         outputs,
         gadget_sites,
@@ -230,5 +241,6 @@ pub(crate) fn build_graph(file: String, config: &CompilerConfig) -> Result<ir::G
         num_outputs: main_outputs,
         num_signals: circuit.c_producer.total_number_of_signals,
         mpc_public_inputs,
-    }))
+    });
+    Ok((graph, substitutions))
 }

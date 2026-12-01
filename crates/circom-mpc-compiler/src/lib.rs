@@ -11,6 +11,7 @@ mod frontend;
 mod ir;
 mod passes;
 
+pub use frontend::GadgetSubstitution;
 pub use passes::OptLevel;
 
 /// The mpc-compiler configuration
@@ -71,17 +72,21 @@ impl Default for CompilerConfig {
 
 /// Parses and type-checks `file`, then runs the optimization/MPC-lowering passes over the
 /// resulting graph.
-fn build<Pth>(file: Pth, config: &CompilerConfig) -> eyre::Result<ir::Graph>
+fn build<Pth>(
+    file: Pth,
+    config: &CompilerConfig,
+) -> eyre::Result<(ir::Graph, Vec<GadgetSubstitution>)>
 where
     PathBuf: From<Pth>,
     Pth: std::fmt::Debug,
 {
     tracing::debug!("compiler starts parsing..");
     let opt_level = config.opt_level;
-    let mut graph = frontend::build_graph(PathBuf::from(file).display().to_string(), config)?;
+    let (mut graph, substitutions) =
+        frontend::build_graph(PathBuf::from(file).display().to_string(), config)?;
     tracing::debug!("graph before passes:\n{:?}", graph);
     passes::PassManager::for_opt_level(opt_level).run(&mut graph);
-    Ok(graph)
+    Ok((graph, substitutions))
 }
 
 /// Parses, type-checks and lowers `file` into a `circom_mpc_program::Program`, runnable via
@@ -96,10 +101,28 @@ where
     PathBuf: From<Pth>,
     Pth: std::fmt::Debug,
 {
-    let graph = build(file, config)?;
+    compile_with_report(file, config).map(|(program, _)| program)
+}
+
+/// [`compile`], additionally returning every template that was replaced by a built-in MPC gadget
+/// (see the README's "Gadget substitution"). The same list is logged during compilation, with a
+/// warning for each template defined outside its library's usual file.
+///
+/// # Errors
+///
+/// Everything [`compile`] returns.
+pub fn compile_with_report<Pth>(
+    file: Pth,
+    config: &CompilerConfig,
+) -> eyre::Result<(circom_mpc_program::Program, Vec<GadgetSubstitution>)>
+where
+    PathBuf: From<Pth>,
+    Pth: std::fmt::Debug,
+{
+    let (graph, substitutions) = build(file, config)?;
     let program = codegen::compile(&graph)?;
     tracing::debug!("compiled: {:?}", program.statistics());
-    Ok(program)
+    Ok((program, substitutions))
 }
 
 #[cfg(test)]

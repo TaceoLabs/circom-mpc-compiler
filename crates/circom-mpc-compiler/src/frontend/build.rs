@@ -3,7 +3,7 @@
 //! variable (`AddressType::Variable`) is a direct `ValueId` lookup, not a node of its own — there
 //! is no `Op::Load` in this IR.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use ark_bn254::Fr;
 use ark_ff::{PrimeField, Zero};
@@ -129,6 +129,9 @@ pub(crate) struct GraphCompiler<'a> {
     /// `CompilerConfig::precomputed_gadgets` - whether `TACEO_PRECOMPUTATION_Poseidon2` is honored
     /// as a host-precomputed site or compiled as an ordinary `Poseidon2` site.
     pub(crate) precomputed_gadgets: bool,
+    /// Every `(template name, gadget)` pair replaced by a built-in gadget so far, shared by all
+    /// nested compilers - see `gadget_substitution::report`.
+    pub(crate) substituted: &'a mut BTreeSet<(String, String)>,
 }
 
 impl<'a> GraphCompiler<'a> {
@@ -139,6 +142,7 @@ impl<'a> GraphCompiler<'a> {
         constant_table: &'a [Fr],
         gadget_spans: &'a FxHashMap<String, usize>,
         precomputed_gadgets: bool,
+        substituted: &'a mut BTreeSet<(String, String)>,
     ) -> Self {
         Self {
             sub_graphs: Vec::with_capacity(code.number_of_components),
@@ -149,6 +153,7 @@ impl<'a> GraphCompiler<'a> {
             constant_table,
             gadget_spans,
             precomputed_gadgets,
+            substituted,
             var_to_value: FxHashMap::default(),
         }
     }
@@ -377,6 +382,10 @@ impl<'a> GraphCompiler<'a> {
         let precomputed =
             self.precomputed_gadgets && self.code.name == "TACEO_PRECOMPUTATION_Poseidon2";
 
+        // Matched by name only; the body is ignored. Every match is recorded in `substituted`
+        // and reported (with a warning for unexpected source files) by
+        // `gadget_substitution::report` - see the README's "Gadget substitution". Keep this list
+        // in sync with `gadget_substitution::GADGET_TEMPLATES`.
         let kind = match template_code.name.as_str() {
             "Poseidon2" => {
                 eyre::ensure!(num_inputs == num_outputs, "non-canonical Poseidon2 shape");
@@ -422,6 +431,9 @@ impl<'a> GraphCompiler<'a> {
                 );
             }
 
+            self.substituted
+                .insert((template_code.name.clone(), format!("{kind:?}")));
+
             let span = *self
                 .gadget_spans
                 .get(&header)
@@ -453,6 +465,7 @@ impl<'a> GraphCompiler<'a> {
             self.constant_table,
             self.gadget_spans,
             self.precomputed_gadgets,
+            self.substituted,
         );
         let sub_cmp = sub_cmp_compiler.parse()?;
         self.compiled_graphs.insert(symbol.clone(), sub_cmp.clone());
