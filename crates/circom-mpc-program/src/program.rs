@@ -683,7 +683,7 @@ impl Program {
                 signal.name
             );
             // Sizes sum to `num_inputs`, so no overlap also means every input is covered by
-            // exactly one signal - which `inputs::flatten_named` relies on (audit S-05).
+            // exactly one signal - which `inputs::flatten_named` relies on.
             for (input, seen) in covered[signal.offset..signal.offset + signal.size]
                 .iter_mut()
                 .enumerate()
@@ -1064,7 +1064,7 @@ mod tests {
         with_input_signals(&[("a", 0, 1), ("b", 1, 2)]).expect("disjoint signals cover all inputs");
     }
 
-    /// Audit S-05: sizes summing to `num_inputs` used to be enough, so overlapping signals left
+    /// Sizes summing to `num_inputs` used to be enough, so overlapping signals left
     /// an input uncovered and named-input flattening panicked on it.
     #[test]
     fn rejects_overlapping_input_signals() {

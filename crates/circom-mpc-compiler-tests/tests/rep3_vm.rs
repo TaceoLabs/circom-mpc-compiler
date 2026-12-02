@@ -458,7 +458,7 @@ fn precomputed_poseidon2_promotes_a_public_input_to_a_trivial_share() {
     );
 }
 
-/// Audit F-01: a public gadget result feeding one of two same-round secret products used to make
+/// A public gadget result feeding one of two same-round secret products used to make
 /// `wide_schedule` reorder the round's `MulLocal`s without its operand table, so the VM rejected
 /// the program on every run. It must run, and rep3 must agree with plain and with circom.
 #[test]

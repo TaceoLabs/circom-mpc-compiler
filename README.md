@@ -114,7 +114,7 @@ package manager layout). Consequences, accepted deliberately:
 
 Fingerprinting template sources was tried and rejected: it broke on every library upgrade, fork or
 vendored edit, while only guarding against a mistake that already fails at proof verification
-(audit F-03, severity Low, trusted-circuit threat model).
+(trusted-circuit threat model).
 
 **Not yet implemented.**
 

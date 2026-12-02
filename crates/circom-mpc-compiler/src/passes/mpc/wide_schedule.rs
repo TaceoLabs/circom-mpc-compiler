@@ -258,7 +258,7 @@ mod tests {
         assert!(matches!(graph.nodes()[round + 1].op, Op::RoundResult(0)));
     }
 
-    /// Audit F-01: a public gadget result feeding one of two same-round secret products gives
+    /// A public gadget result feeding one of two same-round secret products gives
     /// that product a higher `full_level`, so the sort moves the other product's `MulLocal`
     /// ahead of it. The round's slots must follow, and each result must keep its consumer.
     #[test]

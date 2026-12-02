@@ -1,6 +1,6 @@
 pragma circom 2.2.2;
 
-// Audit F-02 regression: shifts whose amount depends on a loop variable are folded by this
+// Regression: shifts whose amount depends on a loop variable are folded by this
 // compiler, not by circom, and must follow circom's semantics: `<<` keeps only the low 254 bits,
 // shifting by 254 or more gives 0, and a negative amount (above p/2) reverses the direction.
 template ShiftFold() {
