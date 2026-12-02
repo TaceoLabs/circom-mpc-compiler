@@ -529,7 +529,7 @@ impl<'a> GraphCompiler<'a> {
     }
 
     /// Address arithmetic is checked: an overflow or underflow panics in every build profile
-    /// instead of wrapping to a wrong signal index in release builds (audit S-04).
+    /// instead of wrapping to a wrong signal index in release builds.
     pub(crate) fn get_constant_value(&self, inst: &Instruction) -> usize {
         match inst {
             Instruction::Value(value_bucket) => match value_bucket.parse_as {

@@ -1,6 +1,6 @@
 pragma circom 2.2.2;
 
-// Audit F-03: a user template that reuses a gadget name for a different body (here an MSB-first
+// A user template that reuses a gadget name for a different body (here an MSB-first
 // Num2Bits). The compiler still replaces it by the built-in LSB-first gadget - gadgets are matched
 // by name, see the README - but reports the substitution with a warning, because the template is
 // not defined in circomlib's `bitify.circom`.

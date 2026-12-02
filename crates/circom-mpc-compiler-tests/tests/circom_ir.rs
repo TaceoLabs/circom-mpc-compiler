@@ -105,7 +105,7 @@ fn nested_component_at_absolute_offset_zero_is_not_the_root_at_o2() {
 // Only the circuits this compiler can actually run are wired up. The precomputation gadgets
 // aren't wired up here - `tests/proving.rs`'s prove+verify tests cover them instead.
 
-/// Audit F-02: shifts the frontend folds itself (here: amounts that depend on a loop variable)
+/// Shifts the frontend folds itself (here: amounts that depend on a loop variable)
 /// must agree with circom's witness generator - `<<` masked to 254 bits, shifts of 254 or more
 /// giving 0, and negative amounts reversing direction. Expected values are circom's.
 #[test]

@@ -95,7 +95,7 @@ fn input_list_offsets_are_zero_based_and_public_inputs_are_classified_public() {
     assert_eq!(public_names, vec!["a".to_owned()]);
 }
 
-/// Audit F-05: an `--mpc-public-input` name that matches no input used to be ignored silently,
+/// An `--mpc-public-input` name that matches no input used to be ignored silently,
 /// leaving the input secret without telling the user. It must be a compile error.
 #[test]
 fn unknown_mpc_public_input_is_rejected() {
@@ -123,7 +123,7 @@ fn known_mpc_public_input_is_accepted() {
     );
 }
 
-/// Gadget substitution is reported, not hidden (audit F-03): every replaced template is listed
+/// Gadget substitution is reported, not hidden: every replaced template is listed
 /// with the file it came from. The genuine circomlib / `@taceo/circom-lib` templates all come
 /// from their expected file, so none of them triggers the warning.
 #[test]
@@ -170,7 +170,7 @@ fn library_gadgets_are_reported_from_their_expected_files() {
     );
 }
 
-/// The audit's reproducer: a user template called `Num2Bits` with an MSB-first body. It is still
+/// A user template called `Num2Bits` with an MSB-first body. It is still
 /// substituted (the compiler matches gadgets by name, see the README), but flagged because it is
 /// not defined in circomlib's `bitify.circom`.
 #[test]

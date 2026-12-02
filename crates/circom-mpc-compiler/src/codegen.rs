@@ -1110,7 +1110,7 @@ mod tests {
         compile(&two_product_round([0, 1])).expect("operand table matches MulLocal order");
     }
 
-    /// Audit F-01: the VM rejects a round whose operand table is not in `MulLocal` emission
+    /// The VM rejects a round whose operand table is not in `MulLocal` emission
     /// order. Codegen must catch that at compile time instead of emitting a program that fails on
     /// every run.
     #[test]

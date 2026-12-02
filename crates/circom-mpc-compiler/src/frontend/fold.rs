@@ -168,7 +168,7 @@ mod tests {
     fn shift_left_masks_to_254_bits() {
         assert_eq!(shl(Fr::from(1u8), Fr::from(252u16)), pow2(252));
         assert_eq!(shl(Fr::from(1u8), Fr::from(253u16)), pow2(253));
-        // Audit F-02: circom drops bits at or above 2^254 instead of reducing them mod p.
+        // circom drops bits at or above 2^254 instead of reducing them mod p.
         assert_eq!(shl(Fr::from(1u8), Fr::from(254u16)), Fr::zero());
         assert_eq!(shl(Fr::from(1u8), Fr::from(255u16)), Fr::zero());
         assert_eq!(shl(Fr::from(3u8), Fr::from(253u16)), pow2(253));

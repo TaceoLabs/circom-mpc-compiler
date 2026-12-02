@@ -3,10 +3,10 @@
 //! `build.rs` replaces every template named `Num2Bits`, `IsZero`, `AliasCheck`, `Poseidon2` or
 //! `TACEO_REVEAL` by a built-in gadget and never compiles its body. That is deliberate and
 //! documented (README, "Gadget substitution"): this compiler is meant to run circomlib and
-//! `@taceo/circom-lib` circuits unchanged. To make the substitution visible rather than silent
-//! (audit F-03), every substituted template is logged with the file it came from, and a warning
-//! is logged when that file is not the library file the template normally lives in - the
-//! realistic mistake of defining your own `Num2Bits` in your own circuit.
+//! `@taceo/circom-lib` circuits unchanged. To make the substitution visible rather than silent,
+//! every substituted template is logged with the file it came from, and a warning is logged when
+//! that file is not the library file the template normally lives in - the realistic mistake of
+//! defining your own `Num2Bits` in your own circuit.
 //!
 //! Only the file *name* is compared, never the directory: circom stores canonicalized include
 //! paths, which differ with the package name or scope (`circomlib`, `@circomlib/...`), the package

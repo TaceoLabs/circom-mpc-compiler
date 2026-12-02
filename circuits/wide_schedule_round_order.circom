@@ -2,7 +2,7 @@ pragma circom 2.2.2;
 
 include "circomlib/circuits/comparators.circom";
 
-// Audit F-01 regression: `late` depends on a public gadget result, `early` does not, and both
+// Regression: `late` depends on a public gadget result, `early` does not, and both
 // products share one reshare round. `wide_schedule` moves `early`'s MulLocal ahead of `late`'s;
 // the round's operand table must move with it or the VM rejects the program on every run.
 //
