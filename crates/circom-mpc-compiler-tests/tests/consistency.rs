@@ -76,6 +76,49 @@ fn a_party_with_a_different_program_aborts_every_party() {
     ));
 }
 
+/// A party that fails locally before the exchange must still take part in it, so its peers abort
+/// with the consistency error instead of blocking.
+#[test]
+fn a_party_with_a_local_input_error_aborts_every_party() {
+    use circom_mpc_compiler_tests::fixtures::rep3::share_inputs;
+    use mpc_core::protocols::rep3::{Rep3State, conversion::A2BType};
+    use mpc_net::local::LocalNetwork;
+
+    let program = compile("multiplier2_public");
+    let values = fr([4, 10]);
+    let shares = share_inputs(&program, &values);
+    let results: Vec<_> = std::thread::scope(|scope| {
+        LocalNetwork::new(3)
+            .into_iter()
+            .enumerate()
+            .map(|(party, net)| {
+                let (program, shares, values) = (&program, &shares, &values);
+                scope.spawn(move || {
+                    let mut state = Rep3State::new(&net, A2BType::default()).unwrap();
+                    let mut vm = Vm::rep3(program, &net, &mut state).unwrap();
+                    let inputs = program
+                        .classify_inputs(values, |_| shares[0][party])
+                        .unwrap();
+                    // Party 2 supplies too few inputs.
+                    let len = if party == 2 { 1 } else { inputs.len() };
+                    vm.check_consistency(&inputs[..len])
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect()
+    });
+    let errors: Vec<String> = results
+        .into_iter()
+        .map(|r| r.expect_err("every party must abort").to_string())
+        .collect();
+    assert!(errors[2].contains("expected 2 inputs"), "{}", errors[2]);
+    for error in &errors[..2] {
+        assert!(error.contains("consistency check failed"), "{error}");
+    }
+}
+
 /// The unchecked path really does not catch it: the mismatch runs to completion. This is why
 /// `run_checked` exists.
 #[test]

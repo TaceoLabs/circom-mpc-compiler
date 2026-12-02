@@ -231,6 +231,9 @@ impl<'p, D: VmDriver> Vm<'p, D> {
     /// check, so a mismatch aborts every party before any secret is touched. A single-party
     /// driver has nothing to compare and always succeeds.
     ///
+    /// A program mismatch that changes the shared-Poseidon2 mask budget already desynchronizes
+    /// the parties in [`Vm::rep3`], which fails with a network error instead of this check's.
+    ///
     /// Without this check, a party configured with a different program or a different value
     /// for a public input (`--mpc-public-input` included) silently produces an inconsistent
     /// sharing and a wrong witness (audit S-01).
@@ -243,9 +246,16 @@ impl<'p, D: VmDriver> Vm<'p, D> {
         &mut self,
         inputs: &I,
     ) -> eyre::Result<()> {
-        let inputs = inputs.as_inputs(self.program)?;
-        let digest = consistency_digest(self.program, &inputs)?;
-        self.driver.check_agreement(digest)
+        let digest = inputs
+            .as_inputs(self.program)
+            .and_then(|inputs| consistency_digest(self.program, &inputs));
+        // A party with a local error still takes part in the round, with a digest no honest
+        // party produces, so its peers abort instead of waiting for it.
+        let agreed = self
+            .driver
+            .check_agreement(*digest.as_ref().unwrap_or(&[0; 32]));
+        digest?;
+        agreed
     }
 
     fn initialize_inputs(&mut self, inputs: &[InputValue<D::Share>]) -> eyre::Result<()> {
