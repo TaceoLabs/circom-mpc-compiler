@@ -3,7 +3,7 @@
 //!
 //! Multiplications and the gadgets that open products consume correlated randomness pairs;
 //! gadgets that need the bits of a value decompose it with an edaBit and move every bit back into
-//! the field with a daBit. [`budget::ShamirBudget`] counts all of that from the program, and
+//! the field with a daBit. `budget::ShamirBudget` counts all of that from the program, and
 //! [`ShamirDriver::new`] prepares it before the first instruction runs, so the online phase never
 //! generates randomness. [`VmDriver::finish`] checks that the count was exact.
 
