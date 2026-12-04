@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.1.1](https://github.com/TaceoLabs/circom-mpc-compiler/compare/taceo-circom-mpc-compiler-v0.1.0...taceo-circom-mpc-compiler-v0.1.1)
+
+### ⛰️ Features
+
+
+- *(cli)* Adds version flag - ([6196a62](https://github.com/TaceoLabs/circom-mpc-compiler/commit/6196a6208b81478e3ae5206a54122aa1c6033e73))
+- *(frontend)* Report gadget substitutions during compilation - ([666dec9](https://github.com/TaceoLabs/circom-mpc-compiler/commit/666dec9030283fa76f34381ff2fe7fc57a772944))
+
+### 🐛 Bug Fixes
+
+
+- *(frontend)* Check constant address arithmetic for overflow - ([62332d5](https://github.com/TaceoLabs/circom-mpc-compiler/commit/62332d550fd611a72c6dd1f0c73a70a8d5eca4a9))
+- *(frontend)* Reject unknown --mpc-public-input names - ([da55579](https://github.com/TaceoLabs/circom-mpc-compiler/commit/da5557948ea601b14d676b59db720a5e4388943a))
+- *(frontend)* Fold `<<` and `>>` with circom's semantics - ([cba1902](https://github.com/TaceoLabs/circom-mpc-compiler/commit/cba1902c1865b09cd1541fddff223a616db8d71c))
+- *(mpc)* Keep round operand order in sync with wide_schedule's sort - ([2c41ac8](https://github.com/TaceoLabs/circom-mpc-compiler/commit/2c41ac80c59c92b683114071b25111964832e16b))
+
+### 📚 Documentation
+
+
+- Removed references to security audit numbering - ([9628120](https://github.com/TaceoLabs/circom-mpc-compiler/commit/9628120094dcedbec86952736e37c1dcb8b79fb7))
+
+
 ## [0.1.0]
 
 ### ⛰️ Features

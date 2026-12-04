@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.1.1](https://github.com/TaceoLabs/circom-mpc-compiler/compare/taceo-circom-mpc-vm-v0.1.0...taceo-circom-mpc-vm-v0.1.1)
+
+### ⛰️ Features
+
+
+- *(vm)* Add a Shamir backend with accelerators and preprocessing - ([1c437de](https://github.com/TaceoLabs/circom-mpc-compiler/commit/1c437de4982727b60ed1aee48a47bd59dc29369e))
+- *(vm)* Check that all parties agree on program and public inputs - ([2b4cf85](https://github.com/TaceoLabs/circom-mpc-compiler/commit/2b4cf85832b38b526cf21170dd71681bd0286edd))
+
+### 🐛 Bug Fixes
+
+
+- *(vm)* Harden the Shamir driver after the security audit - ([ab4cdd9](https://github.com/TaceoLabs/circom-mpc-compiler/commit/ab4cdd9af10075bfd79e480781e07790b26ade29))
+- *(vm)* Keep a locally failing party in the consistency round - ([6e71cf7](https://github.com/TaceoLabs/circom-mpc-compiler/commit/6e71cf7dc6cf10d9d21ae1cf3f59f34c28d51afe))
+
+### 🚜 Refactor
+
+
+- *(vm)* Apply style and performance review to the Shamir backend - ([330b2ad](https://github.com/TaceoLabs/circom-mpc-compiler/commit/330b2ad4718adc912cada58e1a8b354b4d040774))
+
+### 🧪 Testing
+
+
+- Add extensive shamir tests - ([84929c7](https://github.com/TaceoLabs/circom-mpc-compiler/commit/84929c74e7a7be81a5bab62e2758bf0f8cbb270e))
+
+### 🌀 Other
+
+
+- *(deps)* Bump co-snarks to ea19700 and drop unused deps - ([0f90e5b](https://github.com/TaceoLabs/circom-mpc-compiler/commit/0f90e5ba2db4a0381e8a79f18be07559a5dabffe))
+- Fix doc comment - ([3859f51](https://github.com/TaceoLabs/circom-mpc-compiler/commit/3859f516150a37d2678fb82fb2affc6c5bd428cf))
+- Cargo fmt - ([83b70a4](https://github.com/TaceoLabs/circom-mpc-compiler/commit/83b70a456dbca5d93aa8702aef51f0d82c6fa1a7))
+
+
 ## [0.1.0]
 
 ### ⛰️ Features
