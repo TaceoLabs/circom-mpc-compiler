@@ -7,8 +7,25 @@ pub(crate) mod num2bits;
 pub mod poseidon2;
 mod poseidon2_constants;
 
+use std::num::NonZeroUsize;
+
 use ark_bn254::Fr;
 use mpc_core::protocols::shamir::{ShamirPrimeFieldShare, ShamirState, bits};
+
+/// The threshold of `state`, which must be at least 1: with a threshold of 0 every share is the
+/// secret itself, so every single party would learn all the values it holds a share of.
+///
+/// # Errors
+///
+/// Returns an error if the threshold is 0.
+pub(crate) fn shamir_threshold(state: &ShamirState<Fr>) -> eyre::Result<NonZeroUsize> {
+    NonZeroUsize::new(state.threshold).ok_or_else(|| {
+        eyre::eyre!(
+            "Shamir threshold 0 gives no privacy: every share would be the secret itself, use a \
+             threshold of at least 1"
+        )
+    })
+}
 
 /// The preprocessed bit material the Shamir gadgets draw on: an edaBit per decomposed value and a
 /// daBit per bit moved between GF(2^8) and the field.

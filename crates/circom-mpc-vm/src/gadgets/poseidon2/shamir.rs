@@ -145,13 +145,15 @@ impl ShamirPoseidon2Service {
     ///
     /// # Errors
     ///
-    /// Returns an error if `t` is unsupported or preparing the mask pool fails.
+    /// Returns an error if the threshold of `state` is 0, `t` is unsupported or preparing the mask
+    /// pool fails.
     pub fn new<N: mpc_net::Network>(
         t: usize,
         sites: usize,
         net: &N,
         state: &mut ShamirState<Fr>,
     ) -> eyre::Result<Self> {
+        crate::gadgets::shamir_threshold(state)?;
         let masks = super::mask_elements(t, sites)?;
         let pairs = preprocessing_pairs(masks)
             .ok_or_else(|| eyre::eyre!("Poseidon2 preprocessing for {sites} sites overflows"))?;
@@ -411,6 +413,21 @@ mod tests {
                 "sharing={sharing:?}: {rounds:?}"
             );
         }
+    }
+
+    /// With a threshold of 0 every share is the secret itself.
+    #[test]
+    fn new_rejects_a_threshold_of_zero() {
+        let (_, rounds) = test_support::run_shamir_counted((3, 0), &[], |net, state, _, _| {
+            net.reset();
+            let error = ShamirPoseidon2Service::new(3, 1, net, state)
+                .err()
+                .expect("a threshold of 0 is rejected")
+                .to_string();
+            assert!(error.contains("threshold 0 gives no privacy"), "{error}");
+            Ok(Vec::new())
+        });
+        assert!(rounds.iter().all(|&party| party == 0), "{rounds:?}");
     }
 
     #[test]

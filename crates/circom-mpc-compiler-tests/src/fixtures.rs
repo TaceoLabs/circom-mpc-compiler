@@ -200,7 +200,7 @@ pub mod rep3 {
 }
 
 /// The `n`-party in-process Shamir harness: the counterpart of [`rep3`] for any number of parties
-/// and any threshold `t` with `2t + 1 <= n`.
+/// and any threshold `t` with `1 <= t` and `2t + 1 <= n`.
 #[cfg(feature = "local")]
 pub mod shamir {
     use ark_bn254::Fr;
@@ -287,7 +287,7 @@ pub mod shamir {
         combine_witness(witnesses, sharing.1)
     }
 
-    /// The network rounds one party spent, split at the end of `Vm::shamir`.
+    /// The network rounds one party spent, split at the end of `Vm::prepare`.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct Rounds {
         /// Driver preparation: the correlated randomness, edaBits, daBits and Poseidon2 masks.
@@ -319,8 +319,9 @@ pub mod shamir {
                 .map(|(net, own)| {
                     scope.spawn(move || {
                         let mut state = fresh_state(&net, sharing).unwrap();
+                        let mut vm = Vm::shamir(program, &net, &mut state).unwrap();
                         net.reset();
-                        let vm = Vm::shamir(program, &net, &mut state).unwrap();
+                        vm.prepare().unwrap();
                         let preparation = net.rounds();
                         net.reset();
                         let mut next = own.iter();

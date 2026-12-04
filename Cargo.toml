@@ -25,7 +25,9 @@ co-circom-types = { package = "taceo-co-circom-types", version = "0.6.0" }
 co-groth16 = { package = "taceo-co-groth16", version = "0.10.0" }
 eyre = "0.6.12"
 git-version = "0.3"
-mpc-core = { package = "taceo-mpc-core", version = "0.10.1", features = ["rep3", "shamir", "poseidon2"] }
+# Pinned exactly: the Shamir driver's budget counts the correlated randomness this version draws
+# internally, and a run fails if a patch release draws differently.
+mpc-core = { package = "taceo-mpc-core", version = "=0.10.1", features = ["rep3", "shamir", "poseidon2"] }
 mpc-net = { package = "taceo-mpc-net", version = "0.5.0" }
 num-bigint = { version = "0.4.6" }
 num-traits = { version = "0.2.18", default-features = false }

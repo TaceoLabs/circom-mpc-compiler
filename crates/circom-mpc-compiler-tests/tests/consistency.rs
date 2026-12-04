@@ -247,6 +247,22 @@ mod shamir {
         ));
     }
 
+    /// The two programs draw different amounts of preprocessing, so parties that prepared before
+    /// agreeing would exchange messages of different shapes and never reach the check.
+    #[test]
+    fn a_party_whose_program_draws_a_different_budget_aborts_every_party() {
+        let program = compile("gadget_iszero_reveal_test");
+        let other = compile("gadget_staged_test");
+        assert_eq!(program.input_domains(), other.input_domains());
+        let values = fr([4, 10]);
+        let values: &[Fr] = &values;
+        assert_all_abort(fixtures::run_checked_per_party(
+            &[&program, &program, &other, &program, &program],
+            &[values; PARTIES],
+            THRESHOLD,
+        ));
+    }
+
     /// A party that fails locally before the exchange must still take part in it, so its peers
     /// abort with the consistency error instead of blocking.
     #[test]

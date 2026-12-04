@@ -2,6 +2,8 @@
 //! the run, so the whole preprocessing happens up front and the online phase never has to generate
 //! randomness. A pool that ends the run neither short nor with leftovers proves the count exact.
 
+use std::num::NonZeroUsize;
+
 use circom_mpc_program::{BatchKind, GadgetBatch, GadgetKind, Instruction, Program};
 
 use crate::gadgets::{aliascheck, num2bits, poseidon2};
@@ -21,10 +23,10 @@ pub(super) struct ShamirBudget {
 
 /// What one site of a gadget draws.
 #[derive(Debug, Clone, Copy)]
-struct PerSite {
-    edabits: usize,
-    dabits: usize,
-    online_pairs: usize,
+pub(super) struct PerSite {
+    pub(super) edabits: usize,
+    pub(super) dabits: usize,
+    pub(super) online_pairs: usize,
 }
 
 impl PerSite {
@@ -34,8 +36,33 @@ impl PerSite {
         online_pairs: 0,
     };
 
+    /// One operand of a multiplication round, which draws one pair.
+    pub(super) const MULTIPLICATION: Self = Self {
+        edabits: 0,
+        dabits: 0,
+        online_pairs: 1,
+    };
+
+    /// The draw of `sites` sites.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a count overflows.
+    pub(super) fn times(self, sites: usize) -> eyre::Result<Self> {
+        let scaled = |count: usize| {
+            count
+                .checked_mul(sites)
+                .ok_or_else(|| eyre::eyre!("Shamir preprocessing budget overflows"))
+        };
+        Ok(Self {
+            edabits: scaled(self.edabits)?,
+            dabits: scaled(self.dabits)?,
+            online_pairs: scaled(self.online_pairs)?,
+        })
+    }
+
     /// The draw of one site of `kind`, when `kind` is serviced by the driver.
-    fn of(kind: BatchKind) -> Self {
+    pub(super) fn of(kind: BatchKind) -> Self {
         match kind {
             BatchKind::Gadget(GadgetKind::Num2Bits { n }) => {
                 let bits = num2bits::decomposed_width(n);
@@ -91,15 +118,7 @@ impl ShamirBudget {
                     let entry = program.rounds().get(round.index()).ok_or_else(|| {
                         eyre::eyre!("instruction {index} references missing round {round}")
                     })?;
-                    let elements = usize::try_from(entry.len)?;
-                    budget.add(
-                        PerSite {
-                            edabits: 0,
-                            dabits: 0,
-                            online_pairs: elements,
-                        },
-                        1,
-                    )?;
+                    budget.add(PerSite::MULTIPLICATION, usize::try_from(entry.len)?)?;
                 }
                 Instruction::Gadget(batch) => {
                     let batch = program.gadget_batches().get(batch.index()).ok_or_else(|| {
@@ -123,19 +142,15 @@ impl ShamirBudget {
     }
 
     fn add(&mut self, per_site: PerSite, sites: usize) -> eyre::Result<()> {
-        let scaled = |count: usize| {
-            count
-                .checked_mul(sites)
-                .ok_or_else(|| eyre::eyre!("Shamir preprocessing budget overflows"))
-        };
+        let draw = per_site.times(sites)?;
         let sum = |total: usize, count: usize| {
             total
-                .checked_add(scaled(count)?)
+                .checked_add(count)
                 .ok_or_else(|| eyre::eyre!("Shamir preprocessing budget overflows"))
         };
-        self.edabits = sum(self.edabits, per_site.edabits)?;
-        self.dabits = sum(self.dabits, per_site.dabits)?;
-        self.online_pairs = sum(self.online_pairs, per_site.online_pairs)?;
+        self.edabits = sum(self.edabits, draw.edabits)?;
+        self.dabits = sum(self.dabits, draw.dabits)?;
+        self.online_pairs = sum(self.online_pairs, draw.online_pairs)?;
         Ok(())
     }
 
@@ -146,9 +161,12 @@ impl ShamirBudget {
     /// # Errors
     ///
     /// Returns an error if the count overflows.
-    pub(super) fn total_pairs(&self, threshold: usize) -> eyre::Result<usize> {
+    pub(super) fn total_pairs(&self, threshold: NonZeroUsize) -> eyre::Result<usize> {
         let overflow = || eyre::eyre!("Shamir preprocessing budget overflows");
-        let dabit_pairs = self.dabits.checked_mul(threshold).ok_or_else(overflow)?;
+        let dabit_pairs = self
+            .dabits
+            .checked_mul(threshold.get())
+            .ok_or_else(overflow)?;
         let mask_pairs =
             poseidon2::preprocessing_pairs(self.poseidon2_masks).ok_or_else(overflow)?;
         [self.online_pairs, dabit_pairs, mask_pairs]
@@ -179,6 +197,10 @@ mod tests {
             &steps,
         ))
         .expect("the fixture program derives a budget")
+    }
+
+    fn threshold(threshold: usize) -> NonZeroUsize {
+        NonZeroUsize::new(threshold).expect("the test thresholds are not zero")
     }
 
     fn budget(edabits: usize, dabits: usize, online_pairs: usize) -> ShamirBudget {
@@ -312,13 +334,13 @@ mod tests {
         };
         assert_eq!(
             total
-                .total_pairs(2)
+                .total_pairs(threshold(2))
                 .expect("a small budget does not overflow"),
             10 + 4 * 2 + 3 * 5
         );
         assert_eq!(
             total
-                .total_pairs(1)
+                .total_pairs(threshold(1))
                 .expect("a small budget does not overflow"),
             10 + 4 + 3 * 5
         );
@@ -330,17 +352,28 @@ mod tests {
             dabits: usize::MAX,
             ..ShamirBudget::default()
         };
-        drop(dabits.total_pairs(2).expect_err("the daBit pairs overflow"));
+        drop(
+            dabits
+                .total_pairs(threshold(2))
+                .expect_err("the daBit pairs overflow"),
+        );
         let masks = ShamirBudget {
             poseidon2_masks: usize::MAX,
             ..ShamirBudget::default()
         };
-        drop(masks.total_pairs(1).expect_err("the mask pairs overflow"));
+        drop(
+            masks
+                .total_pairs(threshold(1))
+                .expect_err("the mask pairs overflow"),
+        );
         let sum = ShamirBudget {
             online_pairs: usize::MAX,
             dabits: 1,
             ..ShamirBudget::default()
         };
-        drop(sum.total_pairs(1).expect_err("the total overflows"));
+        drop(
+            sum.total_pairs(threshold(1))
+                .expect_err("the total overflows"),
+        );
     }
 }

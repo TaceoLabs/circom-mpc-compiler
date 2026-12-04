@@ -339,6 +339,49 @@ fn three_fused_isequal_reveal_sites_cost_two_online_rounds() {
     }
 }
 
+/// The state outlives a run: a second run on it, and pairs the caller reserved on it for what
+/// follows (the proof, say), must not make the driver's own accounting fail.
+#[test]
+fn a_reused_state_with_pairs_reserved_for_later_runs_twice() {
+    let program = compiled("gadget_staged_test");
+    let values = [Fr::from(3u64), Fr::from(5u64)];
+    let expected = plain_witness(&program, &values);
+    for sharing in SHARINGS {
+        let shares = shamir_fixtures::share_inputs(&program, &values, sharing);
+        let witnesses: Vec<_> = std::thread::scope(|scope| {
+            LocalNetwork::new(sharing.0)
+                .into_iter()
+                .zip(&shares)
+                .map(|(net, own)| {
+                    let (program, values) = (&program, &values);
+                    scope.spawn(move || {
+                        let mut state = shamir_fixtures::fresh_state(&net, sharing).unwrap();
+                        state.reserve(&net, 7).unwrap();
+                        let mut run = || {
+                            let vm = Vm::shamir(program, &net, &mut state).unwrap();
+                            let mut next = own.iter();
+                            let inputs = program
+                                .classify_inputs(values, |_v| *next.next().unwrap())
+                                .unwrap();
+                            vm.run(&inputs).unwrap()
+                        };
+                        run();
+                        run()
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect()
+        });
+        assert_eq!(
+            shamir_fixtures::combine_witness(witnesses, sharing.1),
+            expected,
+            "sharing {sharing:?}"
+        );
+    }
+}
+
 /// An execution error (here, a wrong input count) must not touch the network during the run.
 #[test]
 fn execution_error_costs_no_communication() {
