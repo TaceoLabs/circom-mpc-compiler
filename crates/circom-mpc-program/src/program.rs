@@ -209,6 +209,15 @@ impl GadgetBatch {
     pub fn site_results(&self, site: usize) -> std::ops::Range<usize> {
         self.result_offsets[site] as usize..self.result_offsets[site + 1] as usize
     }
+
+    /// Whether any input of any site is shared: such a batch needs a genuine MPC call, while a
+    /// batch of public inputs only takes the plain path.
+    #[must_use]
+    pub fn has_shared_input(&self) -> bool {
+        self.input_slots
+            .iter()
+            .any(|input| input.bank == Bank::Shared)
+    }
 }
 
 /// One declared circuit input signal and the flat input range it occupies - lets a caller resolve
@@ -554,12 +563,7 @@ impl Program {
             shared_gadget_batches: self
                 .gadget_batches
                 .iter()
-                .filter(|batch| {
-                    batch
-                        .input_slots
-                        .iter()
-                        .any(|input| input.bank == Bank::Shared)
-                })
+                .filter(|batch| batch.has_shared_input())
                 .count(),
             fused_is_zero_reveal_batches: self
                 .gadget_batches
@@ -852,10 +856,7 @@ impl Program {
             // separator alongside real shares), but at least one input must be Shared - otherwise
             // there is nothing for the host to precompute.
             eyre::ensure!(
-                batch
-                    .input_slots
-                    .iter()
-                    .any(|input| input.bank == Bank::Shared),
+                batch.has_shared_input(),
                 "precomputed batch {index} must have at least one Shared input"
             );
         }
@@ -894,17 +895,11 @@ impl Program {
         };
         let normal_result_bank = match batch.kind {
             BatchKind::Gadget(GadgetKind::Reveal { .. }) => Some(Bank::Public),
-            BatchKind::Gadget(_) => Some(
-                if batch
-                    .input_slots
-                    .iter()
-                    .any(|input| input.bank == Bank::Shared)
-                {
-                    Bank::Shared
-                } else {
-                    Bank::Public
-                },
-            ),
+            BatchKind::Gadget(_) => Some(if batch.has_shared_input() {
+                Bank::Shared
+            } else {
+                Bank::Public
+            }),
             // A host-precomputed site is always `Shared`-domain by construction (see
             // `gadget_result_bank`); a batch built any other way is rejected above.
             BatchKind::PrecomputedPoseidon2 { .. } => Some(Bank::Shared),

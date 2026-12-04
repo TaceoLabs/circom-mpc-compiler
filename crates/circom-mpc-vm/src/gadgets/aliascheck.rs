@@ -17,7 +17,12 @@ use ark_bn254::Fr;
 use ark_ff::{One, Zero};
 use mpc_core::protocols::shamir::{ShamirPrimeFieldShare, ShamirState};
 
-use super::num2bits;
+use super::{linear::LinearOps, num2bits};
+
+/// The products `in[2i] * in[2i + 1]` of one site, one per part.
+pub(crate) const PRODUCTS: usize = 127;
+/// The bits the sum of one site's parts is decomposed into.
+pub(crate) const SUM_BITS: usize = 135;
 
 /// `CompConstant`'s compile-time constant bits, for `ct = -1` (i.e. `p - 1`, BN254's scalar field
 /// modulus minus one) - the same table other rep3 implementations use (`CT_BITS_MINUS_ONE`),
@@ -63,9 +68,9 @@ pub fn plain_trace(input: &[Fr]) -> Vec<Fr> {
     let mut a = Fr::one();
     let mut e = Fr::one();
     let mut sum = Fr::zero();
-    let mut parts = Vec::with_capacity(127);
+    let mut parts = Vec::with_capacity(PRODUCTS);
 
-    for i in 0..127 {
+    for i in 0..PRODUCTS {
         let lo = i * 2;
         let hi = lo + 1;
         let (low_bit, high_bit) = (ct_bits[lo], ct_bits[hi]);
@@ -84,7 +89,7 @@ pub fn plain_trace(input: &[Fr]) -> Vec<Fr> {
     }
 
     let sout = sum;
-    let bits = num2bits::plain_trace(sout, 135);
+    let bits = num2bits::plain_trace(sout, SUM_BITS);
     let compconstant_out = bits[127];
 
     let mut trace = Vec::with_capacity(519);
@@ -97,18 +102,19 @@ pub fn plain_trace(input: &[Fr]) -> Vec<Fr> {
     trace
 }
 
-/// The 127 `parts` of one site and their sum, from its 254 inputs and the 127 products
-/// `in[2i] * in[2i + 1]`. Linear in both, so one implementation serves every protocol.
-pub(super) fn linear_parts<L: super::linear::LinearOps>(
+/// Appends the [`PRODUCTS`] `parts` of one site to `parts` and returns their sum, from its 254
+/// inputs and the products `in[2i] * in[2i + 1]`. Linear in both, so one implementation serves
+/// every protocol.
+fn linear_parts<L: LinearOps>(
     ops: &L,
     site: &[L::Share],
     products: &[L::Share],
-) -> (Vec<L::Share>, L::Share) {
+    parts: &mut Vec<L::Share>,
+) -> L::Share {
     let mut b = Fr::from(u128::MAX);
     let mut a = Fr::one();
     let mut e = Fr::one();
     let mut sum = ops.zero();
-    let mut parts = Vec::with_capacity(127);
     for (i, &smsb_times_slsb) in products.iter().enumerate() {
         let lo = i * 2;
         let hi = lo + 1;
@@ -150,7 +156,30 @@ pub(super) fn linear_parts<L: super::linear::LinearOps>(
         a += e;
         e += e;
     }
-    (parts, sum)
+    sum
+}
+
+/// The operands of every site's products: `in[2i]` and `in[2i + 1]`, for every pair of inputs.
+fn pair_operands<S: Copy>(inputs: &[S]) -> (Vec<S>, Vec<S>) {
+    let pairs = inputs.as_chunks::<2>().0;
+    pairs.iter().map(|&[low, high]| (low, high)).unzip()
+}
+
+/// Every site's parts, one site after the other, and every site's sum.
+fn all_linear_parts<L: LinearOps>(
+    ops: &L,
+    inputs: &[L::Share],
+    products: &[L::Share],
+) -> (Vec<L::Share>, Vec<L::Share>) {
+    let mut parts = Vec::with_capacity(products.len());
+    let sums = inputs
+        .as_chunks::<254>()
+        .0
+        .iter()
+        .zip(products.as_chunks::<PRODUCTS>().0)
+        .map(|(site, products)| linear_parts(ops, site, products, &mut parts))
+        .collect();
+    (parts, sums)
 }
 
 /// The rep3 twin of [`plain_trace`], batched across every site in one `Vm::run_batch` call (dispatched at `Opcode::Gadget`).
@@ -182,64 +211,44 @@ pub fn rep3_trace<N: mpc_net::Network>(
         "AliasCheck rep3_trace: {} inputs is not a multiple of 254",
         inputs.len()
     );
-    let sites = inputs.len() / 254;
-    let my_id = state.id;
-
-    // Every site's 127 pairwise products, batched into one round.
-    let mut lhs = Vec::with_capacity(sites * 127);
-    let mut rhs = Vec::with_capacity(sites * 127);
-    for site in inputs.as_chunks::<254>().0 {
-        for i in 0..127 {
-            lhs.push(site[i * 2]);
-            rhs.push(site[i * 2 + 1]);
-        }
-    }
+    // Every site's pairwise products, batched into one round.
+    let (lhs, rhs) = pair_operands(inputs);
     let products = arithmetic::mul_vec(&lhs, &rhs, net, state)?;
-
-    let ops = super::linear::Rep3Linear { id: my_id };
-    let mut sums = Vec::with_capacity(sites);
-    let mut all_parts = Vec::with_capacity(sites);
-    for (site, prod) in inputs
-        .as_chunks::<254>()
-        .0
-        .iter()
-        .zip(products.as_chunks::<127>().0)
-    {
-        let (parts, sum) = linear_parts(&ops, site, prod);
-        sums.push(sum);
-        all_parts.push(parts);
-    }
+    let ops = super::linear::Rep3Linear { id: state.id };
+    let (parts, sums) = all_linear_parts(&ops, inputs, &products);
 
     // One a2b across every site's sum, then one combined bit-injection.
     let a2b = super::a2b_many_selector(&sums, net, state)?;
-    let mut all_bit_shares = Vec::with_capacity(sites * 135);
+    let mut all_bit_shares = Vec::with_capacity(sums.len() * SUM_BITS);
     for a_bits in &a2b {
-        all_bit_shares
-            .extend((0..135).map(|i| (a_bits >> i).and_mask(&<Fr as FieldUint>::Uint::from(1u64))));
-    }
-    let all_bits_field = conversion::bit_inject_many(&all_bit_shares, net, state)?;
-
-    let mut results = Vec::with_capacity(sites * 519);
-    for site_idx in 0..sites {
-        extend_site_trace(
-            &mut results,
-            &inputs[site_idx * 254..(site_idx + 1) * 254],
-            &all_parts[site_idx],
-            sums[site_idx],
-            &all_bits_field[site_idx * 135..(site_idx + 1) * 135],
+        all_bit_shares.extend(
+            (0..SUM_BITS).map(|i| (a_bits >> i).and_mask(&<Fr as FieldUint>::Uint::from(1u64))),
         );
     }
-    Ok(results)
+    let bits = conversion::bit_inject_many(&all_bit_shares, net, state)?;
+    Ok(site_traces(inputs, &parts, &sums, &bits))
 }
 
-/// Appends one site's 519 slots, in the layout described at the top of this module.
-fn extend_site_trace<S: Copy>(results: &mut Vec<S>, input: &[S], parts: &[S], sum: S, bits: &[S]) {
-    results.push(bits[127]);
-    results.extend_from_slice(input);
-    results.extend_from_slice(parts);
-    results.push(sum);
-    results.extend_from_slice(bits);
-    results.push(sum);
+/// Every site's 519 slots, in the layout described at the top of this module, from every site's
+/// inputs, parts, sum and sum bits.
+fn site_traces<S: Copy>(inputs: &[S], parts: &[S], sums: &[S], bits: &[S]) -> Vec<S> {
+    let mut results = Vec::with_capacity(sums.len() * 519);
+    for (((input, parts), &sum), bits) in inputs
+        .as_chunks::<254>()
+        .0
+        .iter()
+        .zip(parts.as_chunks::<PRODUCTS>().0)
+        .zip(sums)
+        .zip(bits.as_chunks::<SUM_BITS>().0)
+    {
+        results.push(bits[127]);
+        results.extend_from_slice(input);
+        results.extend_from_slice(parts);
+        results.push(sum);
+        results.extend_from_slice(bits);
+        results.push(sum);
+    }
+    results
 }
 
 /// The Shamir twin of [`rep3_trace`]: the same 127-way products and linear parts, then one
@@ -249,59 +258,24 @@ fn extend_site_trace<S: Copy>(results: &mut Vec<S>, input: &[S], parts: &[S], su
 ///
 /// Returns an error if `inputs` is empty or its length isn't a multiple of 254, or if any
 /// underlying network round fails.
-pub fn shamir_trace<N: mpc_net::Network>(
+pub(crate) fn shamir_trace<N: mpc_net::Network>(
     inputs: &[ShamirPrimeFieldShare<Fr>],
     net: &N,
     state: &mut ShamirState<Fr>,
     pools: &mut super::BitPools,
 ) -> eyre::Result<Vec<ShamirPrimeFieldShare<Fr>>> {
-    use mpc_core::protocols::shamir::{arithmetic, bits};
+    use mpc_core::protocols::shamir::arithmetic;
 
     eyre::ensure!(
         !inputs.is_empty() && inputs.len().is_multiple_of(254),
         "AliasCheck shamir_trace: {} inputs is not a multiple of 254",
         inputs.len()
     );
-    let sites = inputs.len() / 254;
-    let mut lhs = Vec::with_capacity(sites * 127);
-    let mut rhs = Vec::with_capacity(sites * 127);
-    for site in inputs.as_chunks::<254>().0 {
-        for i in 0..127 {
-            lhs.push(site[i * 2]);
-            rhs.push(site[i * 2 + 1]);
-        }
-    }
+    let (lhs, rhs) = pair_operands(inputs);
     let products = arithmetic::mul_vec(&lhs, &rhs, net, state)?;
-
-    let ops = super::linear::ShamirLinear;
-    let (all_parts, sums): (Vec<_>, Vec<_>) = inputs
-        .as_chunks::<254>()
-        .0
-        .iter()
-        .zip(products.as_chunks::<127>().0)
-        .map(|(site, prod)| linear_parts(&ops, site, prod))
-        .unzip();
-    let all_bits = bits::decompose(
-        &sums,
-        135,
-        &mut pools.edabits,
-        &mut pools.dabits,
-        net,
-        state,
-    )?;
-
-    let mut results = Vec::with_capacity(sites * 519);
-    for (((site, parts), sum), bits) in inputs
-        .as_chunks::<254>()
-        .0
-        .iter()
-        .zip(&all_parts)
-        .zip(sums)
-        .zip(&all_bits)
-    {
-        extend_site_trace(&mut results, site, parts, sum, bits);
-    }
-    Ok(results)
+    let (parts, sums) = all_linear_parts(&super::linear::ShamirLinear, inputs, &products);
+    let bits = pools.decompose(&sums, SUM_BITS, net, state)?;
+    Ok(site_traces(inputs, &parts, &sums, &bits))
 }
 
 #[cfg(test)]
@@ -373,7 +347,7 @@ mod tests {
 
     #[test]
     fn shamir_agrees_with_plain_across_two_sites() {
-        use crate::gadgets::test_support::{SHAMIR_SHARINGS, run_shamir};
+        use crate::gadgets::test_support::{self, SHAMIR_SHARINGS};
 
         let mut input = super::num2bits::plain_trace(Fr::from(123_456_789u64), 254);
         input.extend(super::num2bits::plain_trace(Fr::from(42u64), 254));
@@ -382,7 +356,7 @@ mod tests {
             expected.extend(plain_trace(site));
         }
         for sharing in SHAMIR_SHARINGS {
-            let got = run_shamir(sharing, &input, |net, state, pools, shares| {
+            let got = test_support::run_shamir(sharing, &input, |net, state, pools, shares| {
                 shamir_trace(shares, net, state, pools)
             });
             assert_eq!(got, expected, "sharing={sharing:?}");
@@ -393,7 +367,7 @@ mod tests {
     /// site count, once the edaBits, daBits and pairs are prepared.
     #[test]
     fn shamir_cost_is_independent_of_site_count() {
-        use crate::gadgets::test_support::{Draw, SHAMIR_SHARINGS, prepare, run_shamir_counted};
+        use crate::gadgets::test_support::{self, Draw, SHAMIR_SHARINGS};
 
         let counted = |sharing: (usize, usize), sites: u64| {
             let mut input = Vec::new();
@@ -409,11 +383,12 @@ mod tests {
                 dabits: 135 * sites,
                 online_pairs: 127 * sites,
             };
-            let (_, rounds) = run_shamir_counted(sharing, &input, |net, state, pools, shares| {
-                prepare(draw, net, state, pools)?;
-                net.reset();
-                shamir_trace(shares, net, state, pools)
-            });
+            let (_, rounds) =
+                test_support::run_shamir_counted(sharing, &input, |net, state, pools, shares| {
+                    test_support::prepare(draw, net, state, pools)?;
+                    net.reset();
+                    shamir_trace(shares, net, state, pools)
+                });
             rounds
         };
         for sharing in SHAMIR_SHARINGS {

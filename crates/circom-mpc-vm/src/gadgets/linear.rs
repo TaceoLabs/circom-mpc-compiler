@@ -8,7 +8,7 @@ use mpc_core::protocols::{
 };
 
 /// Local arithmetic on one protocol's shares. Nothing here talks to the network.
-pub(crate) trait LinearOps: Sync {
+pub(super) trait LinearOps: Sync {
     /// The protocol's share of a field element.
     type Share: Copy + Default + Send + Sync;
 
@@ -25,8 +25,8 @@ pub(crate) trait LinearOps: Sync {
 }
 
 /// [`LinearOps`] of rep3, which needs the party id to add a public value.
-pub(crate) struct Rep3Linear {
-    pub(crate) id: PartyID,
+pub(super) struct Rep3Linear {
+    pub(super) id: PartyID,
 }
 
 impl LinearOps for Rep3Linear {
@@ -54,7 +54,7 @@ impl LinearOps for Rep3Linear {
 }
 
 /// [`LinearOps`] of Shamir.
-pub(crate) struct ShamirLinear;
+pub(super) struct ShamirLinear;
 
 impl LinearOps for ShamirLinear {
     type Share = ShamirPrimeFieldShare<Fr>;

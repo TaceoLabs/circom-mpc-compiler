@@ -4,14 +4,7 @@
 
 use circom_mpc_program::{BatchKind, GadgetBatch, GadgetKind, Instruction, Program};
 
-use crate::gadgets::{num2bits, poseidon2};
-
-/// The bits of the decomposition of an `AliasCheck` sum, see `gadgets::aliascheck`.
-const ALIAS_CHECK_SUM_BITS: usize = 135;
-/// The products of one `AliasCheck` site, see `gadgets::aliascheck`.
-const ALIAS_CHECK_PRODUCTS: usize = 127;
-/// The correlated randomness pairs of one edaBit, see `edabit_pairs`.
-const EDABIT_PAIRS: usize = 0;
+use crate::gadgets::{aliascheck, num2bits, poseidon2};
 
 /// What a program draws, in the units of the pools it draws from.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -67,8 +60,8 @@ impl PerSite {
             },
             BatchKind::Gadget(GadgetKind::AliasCheck) => Self {
                 edabits: 1,
-                dabits: ALIAS_CHECK_SUM_BITS,
-                online_pairs: ALIAS_CHECK_PRODUCTS,
+                dabits: aliascheck::SUM_BITS,
+                online_pairs: aliascheck::PRODUCTS,
             },
             // `Reveal` opens, Poseidon2 draws from its own pool and a host-precomputed batch
             // draws nothing from the driver.
@@ -122,12 +115,8 @@ impl ShamirBudget {
     /// Adds `batch`, if the VM runs it through the driver: a batch of public inputs only takes
     /// the plain path, and draws nothing.
     fn add_batch(&mut self, batch: &GadgetBatch) -> eyre::Result<()> {
-        let shared = batch
-            .input_slots
-            .iter()
-            .any(|input| input.bank == circom_mpc_program::Bank::Shared);
         // `IsZeroReveal` is only ever built from shared inputs.
-        if shared || batch.kind == BatchKind::IsZeroReveal {
+        if batch.has_shared_input() || batch.kind == BatchKind::IsZeroReveal {
             self.add(PerSite::of(batch.kind), batch.sites)?;
         }
         Ok(())
@@ -151,8 +140,8 @@ impl ShamirBudget {
     }
 
     /// Every correlated randomness pair the run consumes, preprocessing included, for a sharing
-    /// of threshold `threshold`: the online pairs, `t` per daBit, the pairs of every edaBit and
-    /// the powers of the Poseidon2 masks.
+    /// of threshold `threshold`: the online pairs, `t` per daBit and the powers of the Poseidon2
+    /// masks. edaBits are dealt directly by the parties and consume no pairs.
     ///
     /// # Errors
     ///
@@ -160,13 +149,9 @@ impl ShamirBudget {
     pub(super) fn total_pairs(&self, threshold: usize) -> eyre::Result<usize> {
         let overflow = || eyre::eyre!("Shamir preprocessing budget overflows");
         let dabit_pairs = self.dabits.checked_mul(threshold).ok_or_else(overflow)?;
-        let edabit_pairs = self
-            .edabits
-            .checked_mul(EDABIT_PAIRS)
-            .ok_or_else(overflow)?;
         let mask_pairs =
             poseidon2::preprocessing_pairs(self.poseidon2_masks).ok_or_else(overflow)?;
-        [self.online_pairs, dabit_pairs, edabit_pairs, mask_pairs]
+        [self.online_pairs, dabit_pairs, mask_pairs]
             .into_iter()
             .try_fold(0usize, usize::checked_add)
             .ok_or_else(overflow)
@@ -178,7 +163,7 @@ mod tests {
     use circom_mpc_program::{Bank, BatchKind, GadgetKind, Poseidon2Width};
 
     use super::{
-        super::fixtures::{Step, batch, program},
+        super::fixtures::{self, Step},
         *,
     };
 
@@ -188,8 +173,12 @@ mod tests {
     /// The budget of one batch of `sites` sites of `kind`, run `runs` times.
     fn budget_of(kind: BatchKind, sites: usize, bank: Bank, runs: usize) -> ShamirBudget {
         let steps: Vec<_> = (0..runs).map(|_| Step::Gadget(0)).collect();
-        ShamirBudget::of(&program(vec![batch(kind, sites, bank)], &[], &steps))
-            .expect("the fixture program derives a budget")
+        ShamirBudget::of(&fixtures::program(
+            vec![fixtures::batch(kind, sites, bank)],
+            &[],
+            &steps,
+        ))
+        .expect("the fixture program derives a budget")
     }
 
     fn budget(edabits: usize, dabits: usize, online_pairs: usize) -> ShamirBudget {
@@ -203,7 +192,7 @@ mod tests {
 
     #[test]
     fn a_program_without_instructions_draws_nothing() {
-        let empty = program(Vec::new(), &[], &[]);
+        let empty = fixtures::program(Vec::new(), &[], &[]);
         assert_eq!(
             ShamirBudget::of(&empty).expect("the fixture program derives a budget"),
             ShamirBudget::default()
@@ -268,7 +257,8 @@ mod tests {
     /// The batch table is not the budget: a batch no instruction runs draws nothing.
     #[test]
     fn an_unreachable_batch_draws_nothing() {
-        let unreachable = program(vec![batch(IS_ZERO, 2, Bank::Shared)], &[], &[]);
+        let unreachable =
+            fixtures::program(vec![fixtures::batch(IS_ZERO, 2, Bank::Shared)], &[], &[]);
         assert_eq!(
             ShamirBudget::of(&unreachable).expect("the fixture program derives a budget"),
             ShamirBudget::default()
@@ -277,7 +267,7 @@ mod tests {
 
     #[test]
     fn a_reshare_round_draws_one_pair_per_operand() {
-        let rounds = program(
+        let rounds = fixtures::program(
             Vec::new(),
             &[5, 2],
             &[Step::Round(0), Step::Round(1), Step::Round(0)],

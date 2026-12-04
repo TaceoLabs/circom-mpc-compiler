@@ -2,12 +2,11 @@
 //! backed by `r..r^5` masks that are shared with Shamir.
 
 use ark_bn254::Fr;
-use mpc_core::protocols::shamir::{self, ShamirPrimeFieldShare, ShamirState};
-
-use super::{
-    MaskPool, Ops, RequestPlan, SboxTrace, SiteOutput, check_width, empty_site_traces,
-    expand_masked_sbox, full_outputs, mask_elements, result_slots, walk_spending_pool,
+use mpc_core::protocols::shamir::{
+    self, ShamirPrimeFieldShare, ShamirState, network::ShamirNetworkExt as _,
 };
+
+use super::{MaskPool, Ops, RequestPlan, SboxTrace, SiteOutput};
 use crate::gadgets::linear::ShamirLinear;
 
 type Share = ShamirPrimeFieldShare<Fr>;
@@ -38,11 +37,12 @@ pub(crate) fn preprocess_shamir<N: mpc_net::Network>(
     let r = state.rand_vec(net, n)?;
     let r2 = arithmetic::mul_vec(&r, &r, net, state)?;
     let r4 = arithmetic::mul_vec(&r2, &r2, net, state)?;
-    let lhs: Vec<_> = r.iter().chain(&r).copied().collect();
-    let rhs: Vec<_> = r2.iter().chain(&r4).copied().collect();
-    let mut r35 = arithmetic::mul_vec(&lhs, &rhs, net, state)?;
-    let r5 = r35.split_off(n);
-    let r3 = r35;
+    // `r * r²` and `r * r⁴` in one round, as `mul_vec` would, without copying the operands.
+    let operands = r.iter().zip(&r2).chain(r.iter().zip(&r4));
+    let products = operands.map(|(a, b)| a.a * b.a).collect();
+    let mut r3 = net.degree_reduce_many(state, products)?;
+    let r5 = r3.split_off(n);
+    r3.shrink_to_fit();
     Ok(MaskPool::new(r, r2, r3, r4, r5))
 }
 
@@ -86,7 +86,7 @@ impl<N: mpc_net::Network> Ops for ShamirOps<'_, N> {
             .map(|(x, r)| arithmetic::sub(*x, *r))
             .collect();
         let y = arithmetic::open_vec(&masked, self.net, self.state)?;
-        expand_masked_sbox(&ShamirLinear, &y, &masks, out);
+        super::expand_masked_sbox(&ShamirLinear, &y, &masks, out);
         Ok(())
     }
 }
@@ -102,8 +102,9 @@ pub(crate) fn shamir_trace_requested_preprocessed<N: mpc_net::Network>(
     result_requests: &[u32],
     result_offsets: &[u32],
 ) -> eyre::Result<Vec<Share>> {
-    let sites = check_width(t, states.len())?;
-    let plan = RequestPlan::new(sites, result_slots(t), result_requests, result_offsets)?;
+    let sites = super::check_width(t, states.len())?;
+    let slots = super::result_slots(t);
+    let plan = RequestPlan::new(sites, slots, result_requests, result_offsets)?;
     let mut out = vec![Share::default(); result_requests.len()];
     shamir_walk(t, states, net, state, preprocessing, plan.outputs(&mut out))?;
     Ok(out)
@@ -124,14 +125,15 @@ fn shamir_walk<N: mpc_net::Network>(
         state,
         pool: preprocessing,
     };
-    walk_spending_pool(&mut ops, |ops| &*ops.pool, t, states, outputs)
+    super::walk_spending_pool(&mut ops, |ops| &*ops.pool, t, states, outputs)
 }
 
 /// A standalone Poseidon2 trace producer for Shamir, usable outside a `Vm::run`: it precomputes a
 /// batch of `TACEO_PRECOMPUTATION_Poseidon2` sites' traces before a proof run, so the proof run
 /// can inline them via `Vm::run` with attached precomputation. The round cost is that of the same
-/// permutations inside the VM: 3 preprocessing rounds (once per `new`) plus `8 +
-/// partial_rounds(t)` online rounds per [`Self::trace`] call, however many sites it covers.
+/// permutations inside the VM: one reservation of pairs and 3 multiplication rounds (once per
+/// `new`) plus `8 + partial_rounds(t)` online rounds per [`Self::trace`] call, however many sites
+/// it covers.
 pub struct ShamirPoseidon2Service {
     t: usize,
     preprocessing: ShamirPoseidon2Preprocessing,
@@ -150,7 +152,7 @@ impl ShamirPoseidon2Service {
         net: &N,
         state: &mut ShamirState<Fr>,
     ) -> eyre::Result<Self> {
-        let masks = mask_elements(t, sites)?;
+        let masks = super::mask_elements(t, sites)?;
         let pairs = preprocessing_pairs(masks)
             .ok_or_else(|| eyre::eyre!("Poseidon2 preprocessing for {sites} sites overflows"))?;
         state.reserve(net, pairs)?;
@@ -189,15 +191,15 @@ impl ShamirPoseidon2Service {
                 circom_mpc_program::InputValue::Secret(share) => *share,
             })
             .collect();
-        let sites = check_width(t, states.len())?;
-        let mut traces = empty_site_traces(t, sites);
+        let sites = super::check_width(t, states.len())?;
+        let mut traces = super::empty_site_traces(t, sites);
         shamir_walk(
             t,
             &states,
             net,
             state,
             &mut self.preprocessing,
-            full_outputs(&mut traces),
+            super::full_outputs(&mut traces),
         )?;
         Ok(traces)
     }
@@ -219,8 +221,8 @@ mod tests {
 
     use super::*;
     use crate::gadgets::{
-        poseidon2::{SUPPORTED_WIDTHS, partial_rounds, plain_trace_requested, result_slots},
-        test_support::{SHAMIR_SHARINGS, run_shamir, run_shamir_counted},
+        poseidon2::{self, SUPPORTED_WIDTHS},
+        test_support::{self, SHAMIR_SHARINGS},
     };
 
     fn states_for(t: usize, sites: usize) -> Vec<Fr> {
@@ -231,7 +233,7 @@ mod tests {
 
     /// A CSR request table asking for every logical slot of every site.
     fn full_csr(t: usize, sites: usize) -> (Vec<u32>, Vec<u32>) {
-        let capacity = u32::try_from(result_slots(t)).expect("capacity fits in u32");
+        let capacity = u32::try_from(poseidon2::result_slots(t)).expect("capacity fits in u32");
         let requests = (0..sites).flat_map(|_| 0..capacity).collect();
         let offsets = (0..=u32::try_from(sites).expect("site count fits in u32"))
             .map(|site| site * capacity)
@@ -248,8 +250,8 @@ mod tests {
         requests: &[u32],
         offsets: &[u32],
     ) -> eyre::Result<Vec<Share>> {
-        let sites = check_width(t, shares.len())?;
-        let masks = mask_elements(t, sites)?;
+        let sites = poseidon2::check_width(t, shares.len())?;
+        let masks = poseidon2::mask_elements(t, sites)?;
         state.reserve(net, preprocessing_pairs(masks).expect("small budget"))?;
         let mut preprocessing = preprocess_shamir(masks, net, state)?;
         let out = shamir_trace_requested_preprocessed(
@@ -270,12 +272,13 @@ mod tests {
         for t in SUPPORTED_WIDTHS {
             let states = states_for(t, 2);
             let (requests, offsets) = full_csr(t, 2);
-            let expected = plain_trace_requested(t, &states, &requests, &offsets)
+            let expected = poseidon2::plain_trace_requested(t, &states, &requests, &offsets)
                 .expect("a full CSR over a supported width succeeds");
             for sharing in SHAMIR_SHARINGS {
-                let got = run_shamir(sharing, &states, |net, state, _pools, shares| {
-                    shamir_requested(t, shares, net, state, &requests, &offsets)
-                });
+                let got =
+                    test_support::run_shamir(sharing, &states, |net, state, _pools, shares| {
+                        shamir_requested(t, shares, net, state, &requests, &offsets)
+                    });
                 assert_eq!(got, expected, "t={t} sharing={sharing:?}");
             }
         }
@@ -286,7 +289,7 @@ mod tests {
     fn sparse_rows_agree_with_plain() {
         let t = 3;
         let states = states_for(t, 3);
-        let capacity = u32::try_from(result_slots(t)).expect("capacity fits in u32");
+        let capacity = u32::try_from(poseidon2::result_slots(t)).expect("capacity fits in u32");
         let row_a: Vec<u32> = (0..capacity).step_by(97).collect();
         let row_b: Vec<u32> = vec![1, capacity - 1];
         let mut requests = row_a.clone();
@@ -298,11 +301,11 @@ mod tests {
         offsets.push(u32::try_from(requests.len()).expect("the request count fits in u32"));
         offsets.push(u32::try_from(requests.len()).expect("the request count fits in u32"));
 
-        let expected = plain_trace_requested(t, &states, &requests, &offsets)
+        let expected = poseidon2::plain_trace_requested(t, &states, &requests, &offsets)
             .expect("a well-formed CSR over a supported width succeeds");
         assert_eq!(expected.len(), row_a.len() + row_b.len());
         for sharing in SHAMIR_SHARINGS {
-            let got = run_shamir(sharing, &states, |net, state, _pools, shares| {
+            let got = test_support::run_shamir(sharing, &states, |net, state, _pools, shares| {
                 shamir_requested(t, shares, net, state, &requests, &offsets)
             });
             assert_eq!(got, expected, "sharing={sharing:?}");
@@ -314,12 +317,15 @@ mod tests {
     #[test]
     fn preprocessing_cost_is_independent_of_the_budget() {
         let t = 3;
-        let masks =
-            |sites: usize| mask_elements(t, sites).expect("a supported width has a mask count");
+        let masks = |sites: usize| {
+            poseidon2::mask_elements(t, sites).expect("a supported width has a mask count")
+        };
         for sharing in SHAMIR_SHARINGS {
             let counted = |elements: usize| {
-                let (_, rounds) =
-                    run_shamir_counted(sharing, &[], |net, state, _pools, _shares| {
+                let (_, rounds) = test_support::run_shamir_counted(
+                    sharing,
+                    &[],
+                    |net, state, _pools, _shares| {
                         net.reset();
                         if elements > 0 {
                             state.reserve(
@@ -331,7 +337,8 @@ mod tests {
                         net.reset();
                         preprocess_shamir(elements, net, state)?;
                         Ok(Vec::new())
-                    });
+                    },
+                );
                 rounds
             };
             assert!(
@@ -347,17 +354,19 @@ mod tests {
         }
     }
 
-    /// Every s-box layer is one open, so a trace costs `8 + partial_rounds(t)` rounds for every
+    /// Every s-box layer is one open, so a trace costs `8 + poseidon2::partial_rounds(t)` rounds for every
     /// party, however many sites it covers.
     #[test]
     fn trace_costs_one_round_per_sbox_layer_for_every_party() {
         let t = 3;
-        let layers = 8 + partial_rounds(t);
+        let layers = 8 + poseidon2::partial_rounds(t);
         for sharing in SHAMIR_SHARINGS {
             for sites in [1, 3] {
                 let states = states_for(t, sites);
-                let (_, rounds) =
-                    run_shamir_counted(sharing, &states, |net, state, _pools, shares| {
+                let (_, rounds) = test_support::run_shamir_counted(
+                    sharing,
+                    &states,
+                    |net, state, _pools, shares| {
                         let mut service = ShamirPoseidon2Service::new(t, sites, net, state)?;
                         net.reset();
                         let secret: Vec<_> =
@@ -365,7 +374,8 @@ mod tests {
                         service.trace(t, &secret, net, state)?;
                         service.finish()?;
                         Ok(shares.to_vec())
-                    });
+                    },
+                );
                 assert!(
                     rounds.iter().all(|&party| party == layers),
                     "sharing={sharing:?} sites={sites}: {rounds:?}"
@@ -381,20 +391,21 @@ mod tests {
         let t = 3;
         let states = states_for(t, 2);
         for sharing in SHAMIR_SHARINGS {
-            let (_, rounds) = run_shamir_counted(sharing, &states, |net, state, _pools, shares| {
-                let mut service = ShamirPoseidon2Service::new(t, 1, net, state)?;
-                net.reset();
-                let secret: Vec<_> = shares.iter().copied().map(InputValue::Secret).collect();
+            let (_, rounds) =
+                test_support::run_shamir_counted(sharing, &states, |net, state, _pools, shares| {
+                    let mut service = ShamirPoseidon2Service::new(t, 1, net, state)?;
+                    net.reset();
+                    let secret: Vec<_> = shares.iter().copied().map(InputValue::Secret).collect();
 
-                let too_many = service.trace(t, &secret, net, state);
-                assert!(too_many.is_err(), "two sites against a one-site pool");
-                let other_width = service.trace(4, &secret[..4.min(secret.len())], net, state);
-                assert!(
-                    other_width.is_err(),
-                    "a width the service was not prepared for"
-                );
-                Ok(shares.to_vec())
-            });
+                    let too_many = service.trace(t, &secret, net, state);
+                    assert!(too_many.is_err(), "two sites against a one-site pool");
+                    let other_width = service.trace(4, &secret[..4.min(secret.len())], net, state);
+                    assert!(
+                        other_width.is_err(),
+                        "a width the service was not prepared for"
+                    );
+                    Ok(shares.to_vec())
+                });
             assert!(
                 rounds.iter().all(|&party| party == 0),
                 "sharing={sharing:?}: {rounds:?}"
@@ -407,7 +418,7 @@ mod tests {
         let t = 3;
         let states = states_for(t, 1);
         for sharing in SHAMIR_SHARINGS {
-            run_shamir_counted(sharing, &states, |net, state, _pools, shares| {
+            test_support::run_shamir_counted(sharing, &states, |net, state, _pools, shares| {
                 let service = ShamirPoseidon2Service::new(t, 1, net, state)?;
                 assert!(
                     service.finish().is_err(),

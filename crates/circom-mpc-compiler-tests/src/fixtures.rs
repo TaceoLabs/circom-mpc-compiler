@@ -216,11 +216,12 @@ pub mod shamir {
 
     /// A fresh [`ShamirState`] for this party, with no preprocessing: everything the VM needs is
     /// prepared by its driver.
-    pub fn fresh_state(
-        net: &LocalNetwork,
+    pub fn fresh_state<N: mpc_net::Network>(
+        net: &N,
         (parties, threshold): (usize, usize),
     ) -> eyre::Result<ShamirState<Fr>> {
-        Ok(ShamirPreprocessing::new(parties, threshold, 0, net)?.into())
+        let preprocessing = ShamirPreprocessing::new(parties, threshold, 0, net)?;
+        Ok(ShamirState::from(preprocessing))
     }
 
     /// One row per party, holding that party's share of every `Shared`-domain input, in the order
@@ -317,10 +318,7 @@ pub mod shamir {
                 .zip(&shares)
                 .map(|(net, own)| {
                     scope.spawn(move || {
-                        let mut state: ShamirState<Fr> =
-                            ShamirPreprocessing::new(sharing.0, sharing.1, 0, &net)
-                                .unwrap()
-                                .into();
+                        let mut state = fresh_state(&net, sharing).unwrap();
                         net.reset();
                         let vm = Vm::shamir(program, &net, &mut state).unwrap();
                         let preparation = net.rounds();

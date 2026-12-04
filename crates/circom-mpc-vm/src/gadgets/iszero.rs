@@ -6,6 +6,7 @@ use ark_bn254::Fr;
 use ark_ff::{Field, One, Zero};
 use mpc_core::protocols::shamir::{ShamirPrimeFieldShare, ShamirState};
 
+use super::linear::{LinearOps, Rep3Linear, ShamirLinear};
 use crate::driver::IsZeroRevealTrace;
 
 /// `[out, inv]`.
@@ -45,6 +46,29 @@ pub fn plain_trace_many(inputs: &[Fr]) -> Vec<Fr> {
         .collect()
 }
 
+/// `in + is_zero` of every site: what is inverted, so that a genuine zero never is.
+fn masked_inputs<L: LinearOps>(
+    ops: &L,
+    inputs: &[L::Share],
+    is_zero: &[L::Share],
+) -> Vec<L::Share> {
+    inputs
+        .iter()
+        .zip(is_zero)
+        .map(|(&x, &z)| ops.add(x, z))
+        .collect()
+}
+
+/// `[out, inv]` of every site: `is_zero`, and the inverse with the mask cancelled back out.
+fn site_traces<L: LinearOps>(ops: &L, is_zero: &[L::Share], invs: &[L::Share]) -> Vec<L::Share> {
+    let mut results = Vec::with_capacity(is_zero.len() * 2);
+    for (&iz, &inv) in is_zero.iter().zip(invs) {
+        results.push(iz);
+        results.push(ops.sub(inv, iz));
+    }
+    results
+}
+
 /// The rep3 twin of [`plain_trace`], batched across every site in one `Vm::run_batch` call (dispatched at `Opcode::Gadget`)
 /// (the same technique the co-snarks gadget uses, `circom-mpc-vm/src/gadget.rs`'s
 /// `register_iszero`, generalized from one value to a batch): convert every input to binary with
@@ -66,19 +90,9 @@ pub fn rep3_trace<N: mpc_net::Network>(
     let bits = super::a2b_many_selector(inputs, net, state)?;
     let is_zero_bits = binary::is_zero_many(bits, net, state)?;
     let is_zero = conversion::bit_inject_many(&is_zero_bits, net, state)?;
-    let inv_input: Vec<_> = inputs
-        .iter()
-        .zip(&is_zero)
-        .map(|(&x, &z)| arithmetic::add(x, z))
-        .collect();
-    let invs = arithmetic::inv_vec(&inv_input, net, state)?;
-
-    let mut results = Vec::with_capacity(inputs.len() * 2);
-    for (iz, inv) in is_zero.into_iter().zip(invs) {
-        results.push(iz);
-        results.push(arithmetic::sub(inv, iz));
-    }
-    Ok(results)
+    let ops = Rep3Linear { id: state.id };
+    let invs = arithmetic::inv_vec(&masked_inputs(&ops, inputs, &is_zero), net, state)?;
+    Ok(site_traces(&ops, &is_zero, &invs))
 }
 
 /// One-round masked `IsZero` plus explicit reveal, batched across every site. This is the optimized
@@ -141,7 +155,7 @@ pub fn rep3_masked_reveal_trace<N: mpc_net::Network>(
 /// # Errors
 ///
 /// Returns an error if any underlying computation/network round fails.
-pub fn shamir_trace<N: mpc_net::Network>(
+pub(crate) fn shamir_trace<N: mpc_net::Network>(
     inputs: &[ShamirPrimeFieldShare<Fr>],
     net: &N,
     state: &mut ShamirState<Fr>,
@@ -151,19 +165,9 @@ pub fn shamir_trace<N: mpc_net::Network>(
 
     let zero_bits = bits::eq_zero_binary(inputs, &mut pools.edabits, net, state)?;
     let is_zero = bits::to_field(&zero_bits, &mut pools.dabits, net, state)?;
-    let inv_input: Vec<_> = inputs
-        .iter()
-        .zip(&is_zero)
-        .map(|(&x, &z)| arithmetic::add(x, z))
-        .collect();
-    let invs = arithmetic::inv_vec(&inv_input, net, state)?;
-
-    let mut results = Vec::with_capacity(inputs.len() * 2);
-    for (iz, inv) in is_zero.into_iter().zip(invs) {
-        results.push(iz);
-        results.push(arithmetic::sub(inv, iz));
-    }
-    Ok(results)
+    let ops = ShamirLinear;
+    let invs = arithmetic::inv_vec(&masked_inputs(&ops, inputs, &is_zero), net, state)?;
+    Ok(site_traces(&ops, &is_zero, &invs))
 }
 
 /// The Shamir twin of [`rep3_masked_reveal_trace`]: each input is multiplied by its own fresh
@@ -177,7 +181,7 @@ pub fn shamir_trace<N: mpc_net::Network>(
 /// # Errors
 ///
 /// Returns an error if `inputs` is empty, or the underlying computation/network round fails.
-pub fn shamir_masked_reveal_trace<N: mpc_net::Network>(
+pub(crate) fn shamir_masked_reveal_trace<N: mpc_net::Network>(
     inputs: &[ShamirPrimeFieldShare<Fr>],
     net: &N,
     state: &mut ShamirState<Fr>,
@@ -310,12 +314,12 @@ mod tests {
 
     #[test]
     fn shamir_agrees_with_plain_on_zero_and_nonzero() {
-        use crate::gadgets::test_support::{SHAMIR_SHARINGS, run_shamir};
+        use crate::gadgets::test_support::{self, SHAMIR_SHARINGS};
 
         let values = [Fr::zero(), Fr::from(7u64), -Fr::one(), Fr::zero()];
         let expected: Vec<Fr> = values.iter().flat_map(|&x| plain_trace(x)).collect();
         for sharing in SHAMIR_SHARINGS {
-            let got = run_shamir(sharing, &values, |net, state, pools, shares| {
+            let got = test_support::run_shamir(sharing, &values, |net, state, pools, shares| {
                 shamir_trace(shares, net, state, pools)
             });
             assert_eq!(got, expected, "sharing={sharing:?}");
@@ -326,13 +330,13 @@ mod tests {
     fn shamir_masked_reveal_matches_plain_semantics() {
         use mpc_net::{Network as _, local::LocalNetwork};
 
-        use crate::gadgets::test_support::{SHAMIR_SHARINGS, run_shamir_networked};
+        use crate::gadgets::test_support::{self, SHAMIR_SHARINGS};
 
         let values = [Fr::zero(), Fr::from(7u64), Fr::zero()];
         for (parties, threshold) in SHAMIR_SHARINGS {
             // The shares of `is_zero` and `inverse` are packed into one result vector.
             let revealed = std::sync::Mutex::new(Vec::new());
-            let (got, _) = run_shamir_networked(
+            let (got, _) = test_support::run_shamir_networked(
                 LocalNetwork::new(parties),
                 threshold,
                 &values,
@@ -370,7 +374,7 @@ mod tests {
     /// once the edaBits, daBits and pairs are prepared.
     #[test]
     fn shamir_cost_is_independent_of_site_count() {
-        use crate::gadgets::test_support::{Draw, SHAMIR_SHARINGS, prepare, run_shamir_counted};
+        use crate::gadgets::test_support::{self, Draw, SHAMIR_SHARINGS};
 
         let counted = |sharing: (usize, usize), values: &[Fr]| {
             let draw = Draw {
@@ -378,11 +382,12 @@ mod tests {
                 dabits: values.len(),
                 online_pairs: 2 * values.len(),
             };
-            let (_, rounds) = run_shamir_counted(sharing, values, |net, state, pools, shares| {
-                prepare(draw, net, state, pools)?;
-                net.reset();
-                shamir_trace(shares, net, state, pools)
-            });
+            let (_, rounds) =
+                test_support::run_shamir_counted(sharing, values, |net, state, pools, shares| {
+                    test_support::prepare(draw, net, state, pools)?;
+                    net.reset();
+                    shamir_trace(shares, net, state, pools)
+                });
             rounds
         };
         let one_site = [Fr::zero()];
@@ -404,7 +409,7 @@ mod tests {
     /// The masked reveal is one `mul_open_vec`: one round for every party, however many sites.
     #[test]
     fn shamir_masked_reveal_costs_one_round_for_every_party() {
-        use crate::gadgets::test_support::{Draw, SHAMIR_SHARINGS, prepare, run_shamir_counted};
+        use crate::gadgets::test_support::{self, Draw, SHAMIR_SHARINGS};
 
         for sharing in SHAMIR_SHARINGS {
             for values in [
@@ -416,15 +421,18 @@ mod tests {
                     dabits: 0,
                     online_pairs: 2 * values.len(),
                 };
-                let (_, rounds) =
-                    run_shamir_counted(sharing, &values, |net, state, pools, shares| {
-                        prepare(draw, net, state, pools)?;
+                let (_, rounds) = test_support::run_shamir_counted(
+                    sharing,
+                    &values,
+                    |net, state, pools, shares| {
+                        test_support::prepare(draw, net, state, pools)?;
                         net.reset();
                         Ok(shamir_masked_reveal_trace(shares, net, state)?
                             .into_iter()
                             .flat_map(|trace| [trace.is_zero, trace.inverse])
                             .collect())
-                    });
+                    },
+                );
                 assert!(
                     rounds.iter().all(|&party| party == 1),
                     "sharing={sharing:?} sites={}: {rounds:?}",
