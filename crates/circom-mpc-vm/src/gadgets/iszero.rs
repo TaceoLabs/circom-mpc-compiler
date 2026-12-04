@@ -365,4 +365,72 @@ mod tests {
             );
         }
     }
+
+    /// The rounds are those of one batched zero test and inversion, independent of site count,
+    /// once the edaBits, daBits and pairs are prepared.
+    #[test]
+    fn shamir_cost_is_independent_of_site_count() {
+        use crate::gadgets::test_support::{Draw, SHAMIR_SHARINGS, prepare, run_shamir_counted};
+
+        let counted = |sharing: (usize, usize), values: &[Fr]| {
+            let draw = Draw {
+                edabits: values.len(),
+                dabits: values.len(),
+                online_pairs: 2 * values.len(),
+            };
+            let (_, rounds) = run_shamir_counted(sharing, values, |net, state, pools, shares| {
+                prepare(draw, net, state, pools)?;
+                net.reset();
+                shamir_trace(shares, net, state, pools)
+            });
+            rounds
+        };
+        let one_site = [Fr::zero()];
+        let four_sites = [Fr::zero(), Fr::from(7u64), Fr::zero(), Fr::from(3u64)];
+        for sharing in SHAMIR_SHARINGS {
+            let rounds_one = counted(sharing, &one_site);
+            assert!(
+                rounds_one.iter().all(|&rounds| rounds > 0),
+                "sharing={sharing:?}"
+            );
+            assert_eq!(
+                rounds_one,
+                counted(sharing, &four_sites),
+                "sharing={sharing:?}"
+            );
+        }
+    }
+
+    /// The masked reveal is one `mul_open_vec`: one round for every party, however many sites.
+    #[test]
+    fn shamir_masked_reveal_costs_one_round_for_every_party() {
+        use crate::gadgets::test_support::{Draw, SHAMIR_SHARINGS, prepare, run_shamir_counted};
+
+        for sharing in SHAMIR_SHARINGS {
+            for values in [
+                vec![Fr::zero()],
+                vec![Fr::zero(), Fr::from(7u64), Fr::zero()],
+            ] {
+                let draw = Draw {
+                    edabits: 0,
+                    dabits: 0,
+                    online_pairs: 2 * values.len(),
+                };
+                let (_, rounds) =
+                    run_shamir_counted(sharing, &values, |net, state, pools, shares| {
+                        prepare(draw, net, state, pools)?;
+                        net.reset();
+                        Ok(shamir_masked_reveal_trace(shares, net, state)?
+                            .into_iter()
+                            .flat_map(|trace| [trace.is_zero, trace.inverse])
+                            .collect())
+                    });
+                assert!(
+                    rounds.iter().all(|&party| party == 1),
+                    "sharing={sharing:?} sites={}: {rounds:?}",
+                    values.len()
+                );
+            }
+        }
+    }
 }

@@ -153,4 +153,35 @@ mod tests {
             }
         }
     }
+
+    /// The rounds are those of one batched decomposition, independent of site count, once the
+    /// edaBits and daBits are prepared.
+    #[test]
+    fn shamir_cost_is_independent_of_site_count() {
+        use crate::gadgets::test_support::{Draw, SHAMIR_SHARINGS, prepare, run_shamir_counted};
+
+        let n = 12;
+        let counted = |sharing: (usize, usize), sites: u64| {
+            let values: Vec<Fr> = (1..=sites).map(Fr::from).collect();
+            let draw = Draw {
+                edabits: values.len(),
+                dabits: values.len() * n,
+                online_pairs: 0,
+            };
+            let (_, rounds) = run_shamir_counted(sharing, &values, |net, state, pools, shares| {
+                prepare(draw, net, state, pools)?;
+                net.reset();
+                shamir_trace(n, shares, net, state, pools)
+            });
+            rounds
+        };
+        for sharing in SHAMIR_SHARINGS {
+            let one_site = counted(sharing, 1);
+            assert!(
+                one_site.iter().all(|&rounds| rounds > 0),
+                "sharing={sharing:?}"
+            );
+            assert_eq!(one_site, counted(sharing, 4), "sharing={sharing:?}");
+        }
+    }
 }

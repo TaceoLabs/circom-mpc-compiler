@@ -172,3 +172,183 @@ impl ShamirBudget {
             .ok_or_else(overflow)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use circom_mpc_program::{Bank, BatchKind, GadgetKind, Poseidon2Width};
+
+    use super::super::fixtures::{Step, batch, program};
+    use super::*;
+
+    const NUM2BITS_12: BatchKind = BatchKind::Gadget(GadgetKind::Num2Bits { n: 12 });
+    const IS_ZERO: BatchKind = BatchKind::Gadget(GadgetKind::IsZero);
+
+    /// The budget of one batch of `sites` sites of `kind`, run `runs` times.
+    fn budget_of(kind: BatchKind, sites: usize, bank: Bank, runs: usize) -> ShamirBudget {
+        let steps: Vec<_> = (0..runs).map(|_| Step::Gadget(0)).collect();
+        ShamirBudget::of(&program(vec![batch(kind, sites, bank)], &[], &steps))
+            .expect("the fixture program derives a budget")
+    }
+
+    fn budget(edabits: usize, dabits: usize, online_pairs: usize) -> ShamirBudget {
+        ShamirBudget {
+            edabits,
+            dabits,
+            online_pairs,
+            poseidon2_masks: 0,
+        }
+    }
+
+    #[test]
+    fn a_program_without_instructions_draws_nothing() {
+        let empty = program(Vec::new(), &[], &[]);
+        assert_eq!(
+            ShamirBudget::of(&empty).expect("the fixture program derives a budget"),
+            ShamirBudget::default()
+        );
+    }
+
+    #[test]
+    fn num2bits_draws_one_edabit_per_site_and_one_dabit_per_bit() {
+        assert_eq!(budget_of(NUM2BITS_12, 3, Bank::Shared, 1), budget(3, 36, 0));
+    }
+
+    #[test]
+    fn num2bits_beyond_the_field_width_draws_for_the_field_width_only() {
+        let kind = BatchKind::Gadget(GadgetKind::Num2Bits { n: 300 });
+        assert_eq!(budget_of(kind, 1, Bank::Shared, 1), budget(1, 254, 0));
+    }
+
+    #[test]
+    fn iszero_draws_a_bit_and_a_masked_inversion_per_site() {
+        assert_eq!(budget_of(IS_ZERO, 2, Bank::Shared, 1), budget(2, 2, 4));
+    }
+
+    #[test]
+    fn the_fused_iszero_reveal_draws_only_its_mask_and_product() {
+        assert_eq!(
+            budget_of(BatchKind::IsZeroReveal, 2, Bank::Shared, 1),
+            budget(0, 0, 4)
+        );
+    }
+
+    #[test]
+    fn aliascheck_draws_its_decomposition_and_products() {
+        let kind = BatchKind::Gadget(GadgetKind::AliasCheck);
+        assert_eq!(budget_of(kind, 1, Bank::Shared, 1), budget(1, 135, 127));
+    }
+
+    #[test]
+    fn reveal_draws_nothing() {
+        let kind = BatchKind::Gadget(GadgetKind::Reveal { n: 2 });
+        assert_eq!(budget_of(kind, 1, Bank::Shared, 1), ShamirBudget::default());
+    }
+
+    /// A batch of public inputs takes the plain path, so the driver draws nothing for it.
+    #[test]
+    fn an_all_public_batch_draws_nothing() {
+        assert_eq!(
+            budget_of(NUM2BITS_12, 3, Bank::Public, 1),
+            ShamirBudget::default()
+        );
+        assert_eq!(
+            budget_of(IS_ZERO, 2, Bank::Public, 1),
+            ShamirBudget::default()
+        );
+    }
+
+    /// The budget walks instructions, so a batch run twice is drawn twice.
+    #[test]
+    fn a_repeated_batch_is_counted_every_time() {
+        assert_eq!(budget_of(IS_ZERO, 2, Bank::Shared, 3), budget(6, 6, 12));
+    }
+
+    /// The batch table is not the budget: a batch no instruction runs draws nothing.
+    #[test]
+    fn an_unreachable_batch_draws_nothing() {
+        let unreachable = program(vec![batch(IS_ZERO, 2, Bank::Shared)], &[], &[]);
+        assert_eq!(
+            ShamirBudget::of(&unreachable).expect("the fixture program derives a budget"),
+            ShamirBudget::default()
+        );
+    }
+
+    #[test]
+    fn a_reshare_round_draws_one_pair_per_operand() {
+        let rounds = program(
+            Vec::new(),
+            &[5, 2],
+            &[Step::Round(0), Step::Round(1), Step::Round(0)],
+        );
+        assert_eq!(
+            ShamirBudget::of(&rounds).expect("the fixture program derives a budget"),
+            budget(0, 0, 12)
+        );
+    }
+
+    #[test]
+    fn poseidon2_draws_masks_for_shared_sites_only() {
+        let t = Poseidon2Width::new(3).expect("3 is a supported width");
+        let kind = BatchKind::Gadget(GadgetKind::Poseidon2 { t });
+
+        let shared = budget_of(kind, 2, Bank::Shared, 1);
+        // 8 full rounds of 3 s-boxes and 56 partial rounds of 1, per site.
+        assert_eq!(shared.poseidon2_masks, 2 * (8 * 3 + 56));
+        assert_eq!(
+            (shared.edabits, shared.dabits, shared.online_pairs),
+            (0, 0, 0)
+        );
+
+        assert_eq!(budget_of(kind, 2, Bank::Public, 1).poseidon2_masks, 0);
+    }
+
+    #[test]
+    fn a_host_precomputed_poseidon2_draws_nothing() {
+        let t = Poseidon2Width::new(3).expect("3 is a supported width");
+        let kind = BatchKind::PrecomputedPoseidon2 { t };
+        assert_eq!(budget_of(kind, 2, Bank::Shared, 1), ShamirBudget::default());
+    }
+
+    /// `t` pairs per daBit, the online pairs, and five per Poseidon2 mask.
+    #[test]
+    fn total_pairs_adds_online_pairs_dabit_pairs_and_mask_pairs() {
+        let total = ShamirBudget {
+            edabits: 9,
+            dabits: 4,
+            online_pairs: 10,
+            poseidon2_masks: 3,
+        };
+        assert_eq!(
+            total
+                .total_pairs(2)
+                .expect("a small budget does not overflow"),
+            10 + 4 * 2 + 3 * 5
+        );
+        assert_eq!(
+            total
+                .total_pairs(1)
+                .expect("a small budget does not overflow"),
+            10 + 4 + 3 * 5
+        );
+    }
+
+    #[test]
+    fn total_pairs_reports_an_overflow() {
+        let dabits = ShamirBudget {
+            dabits: usize::MAX,
+            ..ShamirBudget::default()
+        };
+        drop(dabits.total_pairs(2).expect_err("the daBit pairs overflow"));
+        let masks = ShamirBudget {
+            poseidon2_masks: usize::MAX,
+            ..ShamirBudget::default()
+        };
+        drop(masks.total_pairs(1).expect_err("the mask pairs overflow"));
+        let sum = ShamirBudget {
+            online_pairs: usize::MAX,
+            dabits: 1,
+            ..ShamirBudget::default()
+        };
+        drop(sum.total_pairs(1).expect_err("the total overflows"));
+    }
+}

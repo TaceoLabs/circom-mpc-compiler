@@ -286,6 +286,66 @@ pub mod shamir {
         combine_witness(witnesses, sharing.1)
     }
 
+    /// The network rounds one party spent, split at the end of `Vm::shamir`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Rounds {
+        /// Driver preparation: the correlated randomness, edaBits, daBits and Poseidon2 masks.
+        pub preparation: usize,
+        /// `Vm::run`, including its closing open of the public-witness prefix.
+        pub online: usize,
+    }
+
+    /// [`run_witness`], additionally reporting every party's [`Rounds`]. Degree reduction is
+    /// asymmetric (the king receives first), so the parties' counts can differ: the critical path
+    /// is the maximum.
+    ///
+    /// # Panics
+    ///
+    /// Panics if any party fails.
+    pub fn run_witness_counted(
+        program: &Program,
+        values: &[Fr],
+        sharing: (usize, usize),
+    ) -> (Vec<Fr>, Vec<Rounds>) {
+        use circom_mpc_vm::counting_net::CountingNet;
+
+        let shares = share_inputs(program, values, sharing);
+        let runs: Vec<_> = std::thread::scope(|scope| {
+            LocalNetwork::new(sharing.0)
+                .into_iter()
+                .map(CountingNet::new)
+                .zip(&shares)
+                .map(|(net, own)| {
+                    scope.spawn(move || {
+                        let mut state: ShamirState<Fr> =
+                            ShamirPreprocessing::new(sharing.0, sharing.1, 0, &net)
+                                .unwrap()
+                                .into();
+                        net.reset();
+                        let vm = Vm::shamir(program, &net, &mut state).unwrap();
+                        let preparation = net.rounds();
+                        net.reset();
+                        let mut next = own.iter();
+                        let inputs = program
+                            .classify_inputs(values, |_v| *next.next().unwrap())
+                            .unwrap();
+                        let witness = vm.run(&inputs).unwrap();
+                        let rounds = Rounds {
+                            preparation,
+                            online: net.rounds(),
+                        };
+                        (witness, rounds)
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|h| h.join().unwrap())
+                .collect()
+        });
+        let (witnesses, rounds): (Vec<_>, Vec<_>) = runs.into_iter().unzip();
+        (combine_witness(witnesses, sharing.1), rounds)
+    }
+
     /// Runs [`Vm::run_checked`] on every party, where party `i` uses `programs[i]` and the public
     /// inputs in `values[i]`. Secret inputs are shared from `values[0]` according to
     /// `programs[0]`, so all programs must declare the same input domains. Returns each party's
