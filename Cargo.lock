@@ -796,17 +796,17 @@ version = "0.1.0"
 dependencies = [
  "ark-bn254",
  "ark-ff 0.6.0",
- "co-circom-types",
- "co-groth16",
  "eyre",
- "mpc-core",
- "mpc-net",
  "rand 0.8.8",
  "serde_json",
  "taceo-circom-mpc-compiler",
  "taceo-circom-mpc-program",
  "taceo-circom-mpc-vm",
  "taceo-circom-types",
+ "taceo-co-circom-types",
+ "taceo-co-groth16",
+ "taceo-mpc-core",
+ "taceo-mpc-net",
 ]
 
 [[package]]
@@ -866,47 +866,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
 dependencies = [
  "cc",
-]
-
-[[package]]
-name = "co-circom-types"
-version = "0.6.0"
-source = "git+https://github.com/TaceoLabs/co-snarks?rev=ea197004880ef48d664ad8027c65a24308dfd61e#ea197004880ef48d664ad8027c65a24308dfd61e"
-dependencies = [
- "ark-ff 0.6.0",
- "ark-serialize 0.6.0",
- "eyre",
- "mpc-core",
- "num-bigint",
- "num-traits",
- "rand 0.8.8",
- "serde",
- "serde_json",
- "taceo-circom-types",
- "tracing",
-]
-
-[[package]]
-name = "co-groth16"
-version = "0.10.0"
-source = "git+https://github.com/TaceoLabs/co-snarks?rev=ea197004880ef48d664ad8027c65a24308dfd61e#ea197004880ef48d664ad8027c65a24308dfd61e"
-dependencies = [
- "ark-ec",
- "ark-ff 0.6.0",
- "ark-groth16",
- "ark-poly",
- "ark-relations",
- "ark-serialize 0.6.0",
- "co-circom-types",
- "eyre",
- "mpc-core",
- "mpc-net",
- "num-traits",
- "rand 0.8.8",
- "rayon",
- "taceo-ark-algebra",
- "taceo-groth16",
- "tracing",
 ]
 
 [[package]]
@@ -1632,22 +1591,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
-name = "humantime"
-version = "2.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15cdd26707701c53297e2fa6afb323d55fbc1d0810c3aec078ae3ef0424c3c15"
-
-[[package]]
-name = "humantime-serde"
-version = "1.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57a3db5ea5923d99402c94e9feb261dc5ee9b4efa158b0315f788cf549cc200c"
-dependencies = [
- "humantime",
- "serde",
-]
-
-[[package]]
 name = "hybrid-array"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1810,14 +1753,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "668b7183bd07af9a4885f5c35b0cc5c83c4607a913c16b7e17291832910d2dcc"
 dependencies = [
  "defmt",
- "jiff-core",
- "jiff-static",
+ "jiff-core 0.1.0",
+ "jiff-static 0.2.35",
  "jiff-tzdb-platform",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
  "windows-link",
+]
+
+[[package]]
+name = "jiff"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "379ed44bd4e16d3926160e2b3a78b79ca0952ef5c037f124f554842ba272ef92"
+dependencies = [
+ "jiff-core 1.1.0",
+ "jiff-static 1.1.0",
+ "log",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
 ]
 
 [[package]]
@@ -1830,15 +1787,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "jiff-core"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0df46fc314b4f458aee614afcd8676ed6cb3637413aa359d47d2646cbc038b79"
+dependencies = [
+ "log",
+]
+
+[[package]]
 name = "jiff-static"
 version = "0.2.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a69dcb3a21cfb32ce1cd056169337ca284af0766dd766e7878819b251a49204"
 dependencies = [
- "jiff-core",
+ "jiff-core 0.1.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "jiff-static"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "27b729c549d3efb5855b3c80b0ee8ee1850d56330a127382fe2760965741c1f3"
+dependencies = [
+ "jiff-core 1.1.0",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -2090,61 +2068,6 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "mpc-core"
-version = "0.10.0"
-source = "git+https://github.com/TaceoLabs/co-snarks?rev=ea197004880ef48d664ad8027c65a24308dfd61e#ea197004880ef48d664ad8027c65a24308dfd61e"
-dependencies = [
- "aes",
- "ark-bls12-377",
- "ark-bls12-381",
- "ark-bn254",
- "ark-ec",
- "ark-ff 0.6.0",
- "ark-grumpkin",
- "ark-serialize 0.6.0",
- "bytes",
- "eyre",
- "itertools 0.15.0",
- "mpc-net",
- "nom",
- "num-bigint",
- "num-traits",
- "rand 0.8.8",
- "rand_chacha 0.3.1",
- "rayon",
- "ruint",
- "serde",
- "sha3",
- "subtle",
- "taceo-ark-algebra",
- "thiserror 2.0.20",
- "tracing",
-]
-
-[[package]]
-name = "mpc-net"
-version = "0.5.0"
-source = "git+https://github.com/TaceoLabs/co-snarks?rev=ea197004880ef48d664ad8027c65a24308dfd61e#ea197004880ef48d664ad8027c65a24308dfd61e"
-dependencies = [
- "byteorder",
- "bytes",
- "crossbeam-channel",
- "eyre",
- "futures",
- "humantime-serde",
- "intmap",
- "itertools 0.15.0",
- "parking_lot",
- "quinn",
- "rustls",
- "serde",
- "socket2",
- "tokio",
- "tokio-util",
- "tracing",
 ]
 
 [[package]]
@@ -3106,7 +3029,7 @@ dependencies = [
  "hex",
  "indexmap 1.9.3",
  "indexmap 2.14.2",
- "jiff",
+ "jiff 0.2.35",
  "schemars 0.9.0",
  "schemars 1.2.2",
  "serde_core",
@@ -3338,13 +3261,13 @@ dependencies = [
  "ark-bn254",
  "ark-ff 0.6.0",
  "eyre",
- "mpc-core",
- "mpc-net",
  "num-bigint",
  "rand 0.8.8",
  "rayon",
  "sha2",
  "taceo-circom-mpc-program",
+ "taceo-mpc-core",
+ "taceo-mpc-net",
 ]
 
 [[package]]
@@ -3372,6 +3295,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "taceo-co-circom-types"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fbb806192df93f43254e1ddf4f1f71cbee822c5a5d13e2d37aa9a90c4250a74"
+dependencies = [
+ "ark-ff 0.6.0",
+ "ark-serialize 0.6.0",
+ "eyre",
+ "num-bigint",
+ "num-traits",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "taceo-circom-types",
+ "taceo-mpc-core",
+ "tracing",
+]
+
+[[package]]
+name = "taceo-co-groth16"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a05e7f7a31d8f0c5043b1b0b461ac4ea1b53ddd65411be850073cbdb67da6a8"
+dependencies = [
+ "ark-ec",
+ "ark-ff 0.6.0",
+ "ark-groth16",
+ "ark-poly",
+ "ark-relations",
+ "ark-serialize 0.6.0",
+ "eyre",
+ "num-traits",
+ "rand 0.8.8",
+ "rayon",
+ "taceo-ark-algebra",
+ "taceo-co-circom-types",
+ "taceo-groth16",
+ "taceo-mpc-core",
+ "taceo-mpc-net",
+ "tracing",
+]
+
+[[package]]
 name = "taceo-groth16"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3384,6 +3350,63 @@ dependencies = [
  "eyre",
  "rayon",
  "taceo-ark-algebra",
+ "tracing",
+]
+
+[[package]]
+name = "taceo-mpc-core"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07f25fd45fd25bf96d6411c10c0bd586ef284bf8e6017b1771337d3b1dcba48c"
+dependencies = [
+ "aes",
+ "ark-bls12-377",
+ "ark-bls12-381",
+ "ark-bn254",
+ "ark-ec",
+ "ark-ff 0.6.0",
+ "ark-grumpkin",
+ "ark-serialize 0.6.0",
+ "bytes",
+ "eyre",
+ "itertools 0.15.0",
+ "nom",
+ "num-bigint",
+ "num-traits",
+ "rand 0.8.8",
+ "rand_chacha 0.3.1",
+ "rayon",
+ "ruint",
+ "serde",
+ "sha3",
+ "subtle",
+ "taceo-ark-algebra",
+ "taceo-mpc-net",
+ "thiserror 2.0.20",
+ "tracing",
+]
+
+[[package]]
+name = "taceo-mpc-net"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f57240e3a03cf9939da0538d1b08a73944964a546a8a45e80c1e4b955b9a263"
+dependencies = [
+ "byteorder",
+ "bytes",
+ "crossbeam-channel",
+ "eyre",
+ "futures",
+ "intmap",
+ "itertools 0.15.0",
+ "jiff 1.1.0",
+ "parking_lot",
+ "quinn",
+ "rustls",
+ "serde",
+ "socket2",
+ "tokio",
+ "tokio-util",
  "tracing",
 ]
 
