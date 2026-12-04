@@ -1,0 +1,271 @@
+//! Proves `ShamirDriver` against real `n`-party Shamir execution: secret-share the inputs, run the
+//! same `Program` on one thread per party over `mpc_net::local::LocalNetwork`, reconstruct the
+//! witness and compare it against the plain driver's. Every run goes through `Vm::run`, which ends
+//! in `ShamirDriver::finish`, so each test here also proves that the preprocessing budget derived
+//! from the program was exact: no randomness generated online, none left over.
+use ark_bn254::Fr;
+use circom_mpc_compiler::CompilerConfig;
+use circom_mpc_compiler_tests::fixtures::shamir::{self as shamir_fixtures, SHARINGS, run_witness};
+use circom_mpc_vm::{
+    GadgetPrecomputation, InputValue, Program, Vm, counting_net::CountingNet,
+    gadgets::poseidon2::ShamirPoseidon2Service,
+};
+use mpc_core::protocols::shamir::{ShamirPreprocessing, ShamirPrimeFieldShare, ShamirState};
+use mpc_net::local::LocalNetwork;
+
+mod common;
+
+use common::{circuit_path, inputs_from_test_name, libs_path};
+
+fn config() -> CompilerConfig {
+    let mut config = CompilerConfig::default();
+    config.link_library.push(libs_path());
+    config
+}
+
+fn compiled(name: &str) -> Program {
+    circom_mpc_compiler::compile(circuit_path(name), &config())
+        .unwrap_or_else(|e| panic!("{name} must compile: {e}"))
+}
+
+fn plain_witness(program: &Program, values: &[Fr]) -> Vec<Fr> {
+    let inputs = program.classify_inputs(values, |v| v).unwrap();
+    Vm::plain(program).run(&inputs).unwrap().into_full()
+}
+
+/// Checks `values` under every sharing against the plain driver.
+fn assert_matches_plain(name: &str, program: &Program, values: &[Fr]) {
+    let plain = plain_witness(program, values);
+    for sharing in SHARINGS {
+        assert_eq!(
+            run_witness(program, values, sharing),
+            plain,
+            "{name}: inputs {values:?}: sharing {sharing:?} disagrees with plain"
+        );
+    }
+}
+
+/// Every input fixture of a circuit that has them.
+fn kat_matches_plain(name: &str) {
+    let program = compiled(name);
+    for values in inputs_from_test_name(name) {
+        assert_matches_plain(name, &program, &values);
+    }
+}
+
+macro_rules! kat_test {
+    ($name: ident) => {
+        #[test]
+        fn $name() {
+            kat_matches_plain(stringify!($name));
+        }
+    };
+}
+
+kat_test!(multiplier3);
+kat_test!(multiplier16);
+kat_test!(loop_unrolling);
+kat_test!(dead_code);
+kat_test!(multiplier2_public);
+kat_test!(constants_test);
+kat_test!(babycheck_test);
+kat_test!(control_flow);
+
+kat_test!(gadget_poseidon2_test);
+kat_test!(gadget_num2bits_test);
+kat_test!(gadget_iszero_test);
+kat_test!(gadget_aliascheck_test);
+
+/// Staged batching under a real network: a mis-ordered batch deadlocks or diverges against real
+/// parties, which the plain driver cannot detect.
+#[test]
+fn staged_gadget_matches_the_plain_driver() {
+    let program = compiled("gadget_staged_test");
+    assert_eq!(
+        program.statistics().gadget_batches,
+        2,
+        "the fixture must actually be staged for this test to mean anything"
+    );
+    for values in [
+        [Fr::from(0u64), Fr::from(7u64)],
+        [Fr::from(3u64), Fr::from(5u64)],
+        [Fr::from(11u64), Fr::from(0u64)],
+    ] {
+        assert_matches_plain("gadget_staged_test", &program, &values);
+    }
+}
+
+#[test]
+fn fused_iszero_reveal_matches_plain_for_zero_and_nonzero() {
+    let program = compiled("gadget_iszero_reveal_test");
+    assert_eq!(program.statistics().fused_is_zero_reveal_batches, 1);
+    assert_matches_plain(
+        "gadget_iszero_reveal_test",
+        &program,
+        &[Fr::from(0u64), Fr::from(7u64)],
+    );
+}
+
+#[test]
+fn fused_isequal_reveal_matches_plain_for_shared_and_mixed_operands() {
+    let program = compiled("gadget_isequal_reveal_test");
+    assert_eq!(program.statistics().fused_is_zero_reveal_batches, 1);
+    for values in [
+        [Fr::from(5u64), Fr::from(5u64), Fr::from(5u64)],
+        [Fr::from(4u64), Fr::from(10u64), Fr::from(4u64)],
+        [Fr::from(4u64), Fr::from(4u64), Fr::from(10u64)],
+    ] {
+        assert_matches_plain("gadget_isequal_reveal_test", &program, &values);
+    }
+}
+
+#[test]
+fn wide_round_vector_products_match_the_plain_driver() {
+    let program = compiled("wide_sum");
+    let values: Vec<Fr> = (1..=8).map(Fr::from).collect();
+    assert_matches_plain("wide_sum", &program, &values);
+}
+
+#[test]
+fn all_public_gadget_uses_the_plain_path_under_shamir() {
+    use circom_mpc_compiler::OptLevel;
+
+    let mut cfg = config();
+    cfg.opt_level = OptLevel::O2;
+    let program = circom_mpc_compiler::compile(circuit_path("gadget_public_test"), &cfg).unwrap();
+    assert_matches_plain(
+        "gadget_public_test",
+        &program,
+        &[Fr::from(0u64), Fr::from(9u64)],
+    );
+}
+
+/// What one party measured in [`run_precomputed`].
+struct PrecomputedParty {
+    precompute_rounds: usize,
+    online_rounds: usize,
+}
+
+/// Runs `program` on `values` over real Shamir in two phases: `precompute` gets each party's input
+/// shares and builds its [`circom_mpc_vm::GadgetPrecomputation`] over its own network rounds,
+/// exactly what a host does before the values it hashes exist as circuit inputs, then `Vm::run`
+/// consumes it. Returns the reconstructed witness and every party's measured rounds.
+fn run_precomputed(
+    program: &Program,
+    values: &[Fr],
+    sharing: (usize, usize),
+    precompute: impl Fn(
+        &[ShamirPrimeFieldShare<Fr>],
+        &CountingNet<LocalNetwork>,
+        &mut ShamirState<Fr>,
+    ) -> GadgetPrecomputation<ShamirPrimeFieldShare<Fr>>
+    + Sync,
+) -> (Vec<Fr>, Vec<PrecomputedParty>) {
+    let shares = shamir_fixtures::share_inputs(program, values, sharing);
+    let runs: Vec<_> = std::thread::scope(|scope| {
+        LocalNetwork::new(sharing.0)
+            .into_iter()
+            .map(CountingNet::new)
+            .zip(&shares)
+            .map(|(net, my_shares)| {
+                let precompute = &precompute;
+                scope.spawn(move || {
+                    let mut state: ShamirState<Fr> =
+                        ShamirPreprocessing::new(sharing.0, sharing.1, 0, &net)
+                            .unwrap()
+                            .into();
+                    net.reset();
+                    let precomputation = precompute(my_shares, &net, &mut state);
+                    let precompute_rounds = net.rounds();
+
+                    net.reset();
+                    let vm = Vm::shamir(program, &net, &mut state)
+                        .unwrap()
+                        .with_precomputation(precomputation);
+                    let mut next = my_shares.iter();
+                    let inputs = program
+                        .classify_inputs(values, |_v| *next.next().unwrap())
+                        .unwrap();
+                    let witness = vm.run(&inputs).unwrap();
+                    let party = PrecomputedParty {
+                        precompute_rounds,
+                        online_rounds: net.rounds(),
+                    };
+                    (witness, party)
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect()
+    });
+    let (witnesses, parties): (Vec<_>, Vec<_>) = runs.into_iter().unzip();
+    (
+        shamir_fixtures::combine_witness(witnesses, sharing.1),
+        parties,
+    )
+}
+
+/// Precomputing a Poseidon2 permutation with `ShamirPoseidon2Service` and handing the trace to the
+/// host removes that permutation's rounds from the proof run entirely. The precompute phase pays
+/// for the permutation once; the proof run's online rounds drop to `Vm::run`'s own closing open of
+/// the public-witness prefix.
+#[test]
+fn precomputing_poseidon2_removes_its_rounds_from_the_proof_run() {
+    let program = compiled("precomputation_poseidon2_test");
+    let values = [Fr::from(1u64), Fr::from(2u64), Fr::from(3u64)];
+    let expected = plain_witness(&compiled("gadget_poseidon2_test"), &values);
+
+    for sharing in SHARINGS {
+        let (witness, parties) =
+            run_precomputed(&program, &values, sharing, |shares, net, state| {
+                let mut service = ShamirPoseidon2Service::new(3, 1, net, state).unwrap();
+                let states: Vec<_> = shares.iter().copied().map(InputValue::Secret).collect();
+                let mut precomputation = GadgetPrecomputation::new();
+                precomputation.push_batch(service.trace(3, &states, net, state).unwrap());
+                service.finish().unwrap();
+                precomputation
+            });
+        // Degree reduction is asymmetric (the king receives first), so per-party counts differ by
+        // a few rounds: the critical path is the maximum.
+        let critical_path = parties.iter().map(|p| p.precompute_rounds).max().unwrap();
+        assert!(
+            critical_path >= 3 + 8 + 56,
+            "sharing {sharing:?}: the 3 power rounds and the 8 + 56 s-box layers of Poseidon2(t=3) \
+             are paid in the precompute phase, got {critical_path}"
+        );
+        for party in &parties {
+            assert_eq!(
+                party.online_rounds, 1,
+                "sharing {sharing:?}: only Vm::run's closing witness-split open may remain"
+            );
+        }
+        assert_eq!(witness, expected, "sharing {sharing:?}");
+    }
+}
+
+/// The precomputed site's own input mixes public and shared values: the service promotes the
+/// public one to a trivial share, at no network cost.
+#[test]
+fn precomputed_poseidon2_promotes_a_public_input_to_a_trivial_share() {
+    let program = compiled("precomputation_mixed_domain_test");
+    let values = [Fr::from(1u64), Fr::from(2u64), Fr::from(3u64)];
+    let expected = plain_witness(&compiled("gadget_poseidon2_mixed_domain_test"), &values);
+
+    for sharing in SHARINGS {
+        let (witness, _) = run_precomputed(&program, &values, sharing, |shares, net, state| {
+            assert_eq!(shares.len(), 2, "only b and c are Shared");
+            let mut service = ShamirPoseidon2Service::new(3, 1, net, state).unwrap();
+            let states = [
+                InputValue::Public(values[0]),
+                InputValue::Secret(shares[0]),
+                InputValue::Secret(shares[1]),
+            ];
+            let mut precomputation = GadgetPrecomputation::new();
+            precomputation.push_batch(service.trace(3, &states, net, state).unwrap());
+            service.finish().unwrap();
+            precomputation
+        });
+        assert_eq!(witness, expected, "sharing {sharing:?}");
+    }
+}

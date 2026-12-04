@@ -9,10 +9,12 @@ use circom_mpc_program::{
     Bank, BatchKind, GadgetBatch, GadgetKind, InputValue, InputValues, Instruction, Opcode,
     Program, RoundIdx, Slot, WitnessSource,
 };
-use mpc_core::protocols::rep3::Rep3State;
+use mpc_core::protocols::{rep3::Rep3State, shamir::ShamirState};
 use mpc_net::Network;
 
-use crate::driver::{IsZeroRevealTrace, VmDriver, plain::PlainDriver, rep3::Rep3Driver};
+use crate::driver::{
+    IsZeroRevealTrace, VmDriver, plain::PlainDriver, rep3::Rep3Driver, shamir::ShamirDriver,
+};
 
 /// One physical bank (`public`/`shared`), indexed by [`Slot`] instead of a bare `usize` - the one
 /// place a `Slot` is finally cast down to index a `Vec`.
@@ -731,6 +733,23 @@ impl<'p, 'n, N: Network> Vm<'p, Rep3Driver<'n, N>> {
     /// mask pool fails.
     pub fn rep3(program: &'p Program, net: &'n N, state: &'n mut Rep3State) -> eyre::Result<Self> {
         let driver = Rep3Driver::new(net, state, program)?;
+        Ok(Self::new(program, driver))
+    }
+}
+
+impl<'p, 'n, N: Network> Vm<'p, ShamirDriver<'n, N>> {
+    /// Prepares a fresh Shamir [`Vm`] for one run - see [`ShamirDriver::new`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `program` fails its own encoding checks, or preparing the correlated
+    /// randomness, the bit pools or the Poseidon2 mask pool fails.
+    pub fn shamir(
+        program: &'p Program,
+        net: &'n N,
+        state: &'n mut ShamirState<Fr>,
+    ) -> eyre::Result<Self> {
+        let driver = ShamirDriver::new(net, state, program)?;
         Ok(Self::new(program, driver))
     }
 }

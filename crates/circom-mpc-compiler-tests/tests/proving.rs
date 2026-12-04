@@ -6,9 +6,12 @@
 //! `just gen-proving-artifacts`; missing keys are an error because these proof tests are mandatory.
 use ark_bn254::{Bn254, Fr};
 use circom_mpc_compiler::CompilerConfig;
+use circom_mpc_compiler_tests::fixtures::shamir as shamir_fixtures;
 use circom_mpc_vm::{Program, Vm, program::Bank};
 use circom_types::CheckElement;
-use co_groth16::{CircomReduction, ConstraintMatrices, Groth16, ProvingKey, Rep3CoGroth16};
+use co_groth16::{
+    CircomReduction, ConstraintMatrices, Groth16, ProvingKey, Rep3CoGroth16, ShamirCoGroth16,
+};
 use mpc_core::protocols::rep3::{
     Rep3PrimeFieldShare, Rep3State, combine_field_elements, conversion::A2BType,
     share_field_element,
@@ -149,6 +152,74 @@ fn prove_and_verify(name: &str) {
     }
 }
 
+/// [`prove_and_verify`] over Shamir with `sharing = (parties, threshold)`: witness extension on
+/// every party, cross-checked against plain, then a real Shamir co-groth16 proof over the same
+/// parties that must verify.
+fn prove_and_verify_shamir(name: &str, sharing: (usize, usize)) {
+    let (parties, threshold) = sharing;
+    let (matrices, pkey) = zkey(name);
+    let program = compiled(name);
+
+    for (i, values) in inputs_from_test_name(name).into_iter().enumerate() {
+        let plain = {
+            let inputs = program.classify_inputs(&values, |v| v);
+            Vm::plain(&program).run(&inputs).unwrap().into_full()
+        };
+        let shares = shamir_fixtures::share_inputs(&program, &values, sharing);
+        // Each party needs one connection for witness extension and one for proving.
+        let extension = LocalNetwork::new(parties);
+        let proving = LocalNetwork::new(parties);
+
+        let (program, values, matrices, pkey) = (&program, &values, &matrices, &pkey);
+        let results: Vec<_> = std::thread::scope(|scope| {
+            extension
+                .into_iter()
+                .zip(proving)
+                .zip(&shares)
+                .map(|((ext, p), own)| {
+                    scope.spawn(move || {
+                        let mut state = shamir_fixtures::fresh_state(&ext, sharing).unwrap();
+                        let vm = Vm::shamir(program, &ext, &mut state).unwrap();
+                        let mut next = own.iter();
+                        let inputs = program
+                            .classify_inputs(values, |_v| *next.next().unwrap())
+                            .unwrap();
+                        let witness = vm.run(&inputs).unwrap();
+                        let shared = co_circom_types::SharedWitness {
+                            public_inputs: witness.public_inputs.clone(),
+                            witness: witness.witness.clone(),
+                        };
+                        let proof = ShamirCoGroth16::prove::<_, CircomReduction>(
+                            &p, parties, threshold, pkey, matrices, shared,
+                        )
+                        .unwrap();
+                        (witness, proof)
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|h| h.join().unwrap())
+                .collect()
+        });
+
+        let (witnesses, proofs): (Vec<_>, Vec<_>) = results.into_iter().unzip();
+        let public = witnesses[0].public_inputs.clone();
+        assert_eq!(
+            shamir_fixtures::combine_witness(witnesses, threshold),
+            plain,
+            "{name}: input {i}: sharing {sharing:?}: reconstruction disagrees with plain"
+        );
+        for (party, proof) in proofs.iter().enumerate() {
+            Groth16::<Bn254>::verify(&pkey.vk, proof, &public[1..]).unwrap_or_else(|e| {
+                panic!(
+                    "{name}: input {i}: sharing {sharing:?}: party {party}'s proof did not \
+                     verify: {e}"
+                )
+            });
+        }
+    }
+}
+
 macro_rules! prove_and_verify_test {
     ($name: ident) => {
         #[test]
@@ -171,6 +242,37 @@ prove_and_verify_test!(gadget_poseidon2_test);
 prove_and_verify_test!(gadget_num2bits_test);
 prove_and_verify_test!(gadget_iszero_test);
 prove_and_verify_test!(gadget_aliascheck_test);
+
+/// The same oracle for the Shamir driver, with 3 parties at threshold 1 and 5 parties at
+/// threshold 2.
+mod shamir {
+    use super::prove_and_verify_shamir;
+
+    macro_rules! prove_and_verify_shamir_test {
+        ($name: ident) => {
+            #[test]
+            fn $name() {
+                for sharing in [(3, 1), (5, 2)] {
+                    prove_and_verify_shamir(stringify!($name), sharing);
+                }
+            }
+        };
+    }
+
+    prove_and_verify_shamir_test!(multiplier3);
+    prove_and_verify_shamir_test!(multiplier16);
+    prove_and_verify_shamir_test!(loop_unrolling);
+    prove_and_verify_shamir_test!(dead_code);
+    prove_and_verify_shamir_test!(multiplier2_public);
+    prove_and_verify_shamir_test!(constants_test);
+    prove_and_verify_shamir_test!(babycheck_test);
+    prove_and_verify_shamir_test!(control_flow);
+
+    prove_and_verify_shamir_test!(gadget_poseidon2_test);
+    prove_and_verify_shamir_test!(gadget_num2bits_test);
+    prove_and_verify_shamir_test!(gadget_iszero_test);
+    prove_and_verify_shamir_test!(gadget_aliascheck_test);
+}
 
 /// The split itself, against the plain driver - isolates a bad `num_public_witness` from a
 /// networking or proving problem if a prove+verify test above ever fails.

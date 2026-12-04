@@ -17,6 +17,10 @@ required-features = ["local"]
 name = "rep3_vm"
 required-features = ["local"]
 
+[[test]]
+name = "shamir_vm"
+required-features = ["local"]
+
 [dependencies]
 ark-bn254.workspace = true
 ark-ff.workspace = true

@@ -15,6 +15,7 @@
 
 use ark_bn254::Fr;
 use ark_ff::{One, Zero};
+use mpc_core::protocols::shamir::{ShamirPrimeFieldShare, ShamirState};
 
 use super::num2bits;
 
@@ -96,6 +97,62 @@ pub fn plain_trace(input: &[Fr]) -> Vec<Fr> {
     trace
 }
 
+/// The 127 `parts` of one site and their sum, from its 254 inputs and the 127 products
+/// `in[2i] * in[2i + 1]`. Linear in both, so one implementation serves every protocol.
+pub(super) fn linear_parts<L: super::linear::LinearOps>(
+    ops: &L,
+    site: &[L::Share],
+    products: &[L::Share],
+) -> (Vec<L::Share>, L::Share) {
+    let mut b = Fr::from(u128::MAX);
+    let mut a = Fr::one();
+    let mut e = Fr::one();
+    let mut sum = ops.zero();
+    let mut parts = Vec::with_capacity(127);
+    for (i, &smsb_times_slsb) in products.iter().enumerate() {
+        let lo = i * 2;
+        let hi = lo + 1;
+        let (low_bit, high_bit) = (CT_BITS_MINUS_ONE[lo], CT_BITS_MINUS_ONE[hi]);
+        let (low_sig, high_sig) = (site[lo], site[hi]);
+        let part = match (high_bit, low_bit) {
+            (false, false) => ops.add(
+                ops.add(
+                    ops.mul_public(smsb_times_slsb, -b),
+                    ops.mul_public(high_sig, b),
+                ),
+                ops.mul_public(low_sig, b),
+            ),
+            (false, true) => ops.add_public(
+                ops.sub(
+                    ops.add(
+                        ops.sub(
+                            ops.mul_public(smsb_times_slsb, a),
+                            ops.mul_public(low_sig, a),
+                        ),
+                        ops.mul_public(high_sig, b),
+                    ),
+                    ops.mul_public(high_sig, a),
+                ),
+                a,
+            ),
+            (true, false) => ops.add_public(
+                ops.sub(
+                    ops.mul_public(smsb_times_slsb, b),
+                    ops.mul_public(high_sig, a),
+                ),
+                a,
+            ),
+            (true, true) => ops.add_public(ops.mul_public(smsb_times_slsb, -a), a),
+        };
+        sum = ops.add(sum, part);
+        parts.push(part);
+        b -= e;
+        a += e;
+        e += e;
+    }
+    (parts, sum)
+}
+
 /// The rep3 twin of [`plain_trace`], batched across every site in one `Vm::run_batch` call (dispatched at `Opcode::Gadget`).
 /// Ported from a reference `alias_check_trace_helper_rep3` implementation, generalized from one
 /// site to a batch and from that implementation's own (518-slot, zero-padded) trace convention
@@ -116,7 +173,7 @@ pub fn rep3_trace<N: mpc_net::Network>(
     state: &mut mpc_core::protocols::rep3::Rep3State,
 ) -> eyre::Result<Vec<mpc_core::protocols::rep3::Rep3PrimeFieldShare<Fr>>> {
     use mpc_core::{
-        protocols::rep3::{Rep3PrimeFieldShare, arithmetic, conversion},
+        protocols::rep3::{arithmetic, conversion},
         uint::FieldUint,
     };
 
@@ -127,7 +184,6 @@ pub fn rep3_trace<N: mpc_net::Network>(
     );
     let sites = inputs.len() / 254;
     let my_id = state.id;
-    let ct_bits = &CT_BITS_MINUS_ONE;
 
     // Every site's 127 pairwise products, batched into one round.
     let mut lhs = Vec::with_capacity(sites * 127);
@@ -140,6 +196,7 @@ pub fn rep3_trace<N: mpc_net::Network>(
     }
     let products = arithmetic::mul_vec(&lhs, &rhs, net, state)?;
 
+    let ops = super::linear::Rep3Linear { id: my_id };
     let mut sums = Vec::with_capacity(sites);
     let mut all_parts = Vec::with_capacity(sites);
     for (site, prod) in inputs
@@ -148,45 +205,7 @@ pub fn rep3_trace<N: mpc_net::Network>(
         .iter()
         .zip(products.as_chunks::<127>().0)
     {
-        let mut b = Fr::from(u128::MAX);
-        let mut a = Fr::one();
-        let mut e = Fr::one();
-        let mut sum = Rep3PrimeFieldShare::zero_share();
-        let mut parts = Vec::with_capacity(127);
-        for (i, &smsb_times_slsb) in prod.iter().enumerate() {
-            let lo = i * 2;
-            let hi = lo + 1;
-            let (low_bit, high_bit) = (ct_bits[lo], ct_bits[hi]);
-            let (low_sig, high_sig) = (site[lo], site[hi]);
-            let part = match (high_bit, low_bit) {
-                (false, false) => {
-                    arithmetic::mul_public(smsb_times_slsb, -b)
-                        + arithmetic::mul_public(high_sig, b)
-                        + arithmetic::mul_public(low_sig, b)
-                }
-                (false, true) => arithmetic::add_public(
-                    arithmetic::mul_public(smsb_times_slsb, a) - arithmetic::mul_public(low_sig, a)
-                        + arithmetic::mul_public(high_sig, b)
-                        - arithmetic::mul_public(high_sig, a),
-                    a,
-                    my_id,
-                ),
-                (true, false) => arithmetic::add_public(
-                    arithmetic::mul_public(smsb_times_slsb, b)
-                        - arithmetic::mul_public(high_sig, a),
-                    a,
-                    my_id,
-                ),
-                (true, true) => {
-                    arithmetic::add_public(arithmetic::mul_public(smsb_times_slsb, -a), a, my_id)
-                }
-            };
-            sum += part;
-            parts.push(part);
-            b -= e;
-            a += e;
-            e += e;
-        }
+        let (parts, sum) = linear_parts(&ops, site, prod);
         sums.push(sum);
         all_parts.push(parts);
     }
@@ -202,17 +221,85 @@ pub fn rep3_trace<N: mpc_net::Network>(
 
     let mut results = Vec::with_capacity(sites * 519);
     for site_idx in 0..sites {
-        let input = &inputs[site_idx * 254..(site_idx + 1) * 254];
-        let sum = sums[site_idx];
-        let bits = &all_bits_field[site_idx * 135..(site_idx + 1) * 135];
-        let compconstant_out = bits[127];
+        extend_site_trace(
+            &mut results,
+            &inputs[site_idx * 254..(site_idx + 1) * 254],
+            &all_parts[site_idx],
+            sums[site_idx],
+            &all_bits_field[site_idx * 135..(site_idx + 1) * 135],
+        );
+    }
+    Ok(results)
+}
 
-        results.push(compconstant_out);
-        results.extend_from_slice(input);
-        results.extend_from_slice(&all_parts[site_idx]);
-        results.push(sum);
-        results.extend_from_slice(bits);
-        results.push(sum);
+/// Appends one site's 519 slots, in the layout described at the top of this module.
+fn extend_site_trace<S: Copy>(results: &mut Vec<S>, input: &[S], parts: &[S], sum: S, bits: &[S]) {
+    results.push(bits[127]);
+    results.extend_from_slice(input);
+    results.extend_from_slice(parts);
+    results.push(sum);
+    results.extend_from_slice(bits);
+    results.push(sum);
+}
+
+/// The Shamir twin of [`rep3_trace`]: the same 127-way products and linear parts, then one
+/// decomposition of every site's sum into its 135 bits.
+///
+/// # Errors
+///
+/// Returns an error if `inputs` is empty or its length isn't a multiple of 254, or if any
+/// underlying network round fails.
+pub fn shamir_trace<N: mpc_net::Network>(
+    inputs: &[ShamirPrimeFieldShare<Fr>],
+    net: &N,
+    state: &mut ShamirState<Fr>,
+    pools: &mut super::BitPools,
+) -> eyre::Result<Vec<ShamirPrimeFieldShare<Fr>>> {
+    use mpc_core::protocols::shamir::{arithmetic, bits};
+
+    eyre::ensure!(
+        !inputs.is_empty() && inputs.len().is_multiple_of(254),
+        "AliasCheck shamir_trace: {} inputs is not a multiple of 254",
+        inputs.len()
+    );
+    let sites = inputs.len() / 254;
+    let mut lhs = Vec::with_capacity(sites * 127);
+    let mut rhs = Vec::with_capacity(sites * 127);
+    for site in inputs.as_chunks::<254>().0 {
+        for i in 0..127 {
+            lhs.push(site[i * 2]);
+            rhs.push(site[i * 2 + 1]);
+        }
+    }
+    let products = arithmetic::mul_vec(&lhs, &rhs, net, state)?;
+
+    let ops = super::linear::ShamirLinear;
+    let (all_parts, sums): (Vec<_>, Vec<_>) = inputs
+        .as_chunks::<254>()
+        .0
+        .iter()
+        .zip(products.as_chunks::<127>().0)
+        .map(|(site, prod)| linear_parts(&ops, site, prod))
+        .unzip();
+    let all_bits = bits::decompose(
+        &sums,
+        135,
+        &mut pools.edabits,
+        &mut pools.dabits,
+        net,
+        state,
+    )?;
+
+    let mut results = Vec::with_capacity(sites * 519);
+    for (((site, parts), sum), bits) in inputs
+        .as_chunks::<254>()
+        .0
+        .iter()
+        .zip(&all_parts)
+        .zip(sums)
+        .zip(&all_bits)
+    {
+        extend_site_trace(&mut results, site, parts, sum, bits);
     }
     Ok(results)
 }
@@ -282,5 +369,23 @@ mod tests {
             max_by_strategy[0] < max_by_strategy[1],
             "Yao must remain the lower-round A2B strategy"
         );
+    }
+
+    #[test]
+    fn shamir_agrees_with_plain_across_two_sites() {
+        use crate::gadgets::test_support::{SHAMIR_SHARINGS, run_shamir};
+
+        let mut input = super::num2bits::plain_trace(Fr::from(123_456_789u64), 254);
+        input.extend(super::num2bits::plain_trace(Fr::from(42u64), 254));
+        let mut expected = Vec::new();
+        for site in input.as_chunks::<254>().0 {
+            expected.extend(plain_trace(site));
+        }
+        for sharing in SHAMIR_SHARINGS {
+            let got = run_shamir(sharing, &input, |net, state, pools, shares| {
+                shamir_trace(shares, net, state, pools)
+            });
+            assert_eq!(got, expected, "sharing={sharing:?}");
+        }
     }
 }
