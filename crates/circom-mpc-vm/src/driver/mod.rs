@@ -42,6 +42,21 @@ pub trait VmDriver {
         Ok(())
     }
 
+    /// Generates everything the run draws that does not depend on the inputs. [`crate::Vm::run`]
+    /// calls it before the first instruction, after [`crate::Vm::check_consistency`] if the caller
+    /// runs that, so the parties agree on the program before they exchange anything that is
+    /// sized by it. Calling it again does nothing.
+    ///
+    /// The default is a no-op, for a driver without preprocessing or one that prepares when it is
+    /// constructed (rep3).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if generating the material fails.
+    fn prepare(&mut self) -> eyre::Result<()> {
+        Ok(())
+    }
+
     /// Runs once, on the success path, at the end of [`crate::Vm::run`] - a one-shot driver (e.g.
     /// rep3, whose Poseidon2 mask pool must never be reused) performs its fallible consistency
     /// checks here. The default is a no-op. Never called on an execution error or a panic: `Vm` is

@@ -1,64 +1,116 @@
 //! Real `n`-party Shamir execution over `mpc_net`/`mpc_core`, for any threshold `t` with
-//! `2t + 1 <= n`. `Share = ShamirPrimeFieldShare<Fr>`.
+//! `1 <= t` and `2t + 1 <= n`. `Share = ShamirPrimeFieldShare<Fr>`.
 //!
 //! Multiplications and the gadgets that open products consume correlated randomness pairs;
 //! gadgets that need the bits of a value decompose it with an edaBit and move every bit back into
 //! the field with a daBit. `budget::ShamirBudget` counts all of that from the program, and
-//! [`ShamirDriver::new`] prepares it before the first instruction runs, so the online phase never
-//! generates randomness. [`VmDriver::finish`] checks that the count was exact.
+//! [`VmDriver::prepare`] generates it before the first instruction runs. Every draw is then
+//! checked against what is left before it runs, so a program that draws more than was counted
+//! fails at that draw instead of generating the missing randomness online, and
+//! [`VmDriver::finish`] checks that the count was exact.
 
 mod budget;
 #[cfg(test)]
 mod fixtures;
 
+use std::num::NonZeroUsize;
+
 use ark_bn254::Fr;
-use circom_mpc_program::Program;
+use circom_mpc_program::{BatchKind, GadgetKind, Program};
 use mpc_core::protocols::shamir::{
     self, ShamirPrimeFieldShare, ShamirState, network::ShamirNetworkExt as _,
 };
 use mpc_net::Network;
 
-use self::budget::ShamirBudget;
+use self::budget::{PerSite, ShamirBudget};
 use super::{IsZeroRevealTrace, VmDriver};
-use crate::gadgets::{self, BitPools, poseidon2};
+use crate::gadgets::{self, BitPools, aliascheck, poseidon2};
 
-/// One freshly prepared Shamir VM execution. The network connection and [`ShamirState`] are
-/// borrowed so callers can reuse those long-lived resources, but this driver and its pools are
-/// deliberately one-shot: [`crate::Vm::shamir`] constructs a fresh one for every run.
+/// One Shamir VM execution. The network connection and [`ShamirState`] are borrowed so callers
+/// can reuse those long-lived resources, but this driver and its pools are deliberately one-shot:
+/// [`crate::Vm::shamir`] constructs a fresh one for every run.
 pub struct ShamirDriver<'a, N: Network> {
     /// The network connection to the other parties.
     net: &'a N,
     /// This party's Shamir protocol state.
     state: &'a mut ShamirState<Fr>,
+    /// The threshold of `state`.
+    threshold: NonZeroUsize,
+    phase: Phase,
     pools: BitPools,
     poseidon2: poseidon2::ShamirPoseidon2Preprocessing,
 }
 
+/// How far a driver is into its one run.
+#[derive(Clone, Copy)]
+enum Phase {
+    /// Nothing was generated yet: what [`VmDriver::prepare`] will generate.
+    Planned(ShamirBudget),
+    /// Everything was generated. The state may be shared with other runs and protocols, so the
+    /// pairs of this run are counted from where the state stood when it was prepared.
+    Prepared {
+        /// [`ShamirState::pairs_used`] before this run consumed its first pair.
+        pairs_start: usize,
+        /// The pairs this run consumes, preprocessing included.
+        pairs: usize,
+    },
+}
+
 impl<'a, N: Network> ShamirDriver<'a, N> {
-    /// Derives what `program` draws from the state and prepares all of it: one reservation of
-    /// correlated randomness pairs, then the edaBits, the daBits and the Poseidon2 masks. The
-    /// derived budget is runtime state and is not part of program serialization.
+    /// Derives what `program` draws from the state. Nothing is generated and no message is sent
+    /// before [`VmDriver::prepare`], so the parties can first agree on what they run. The derived
+    /// budget is runtime state and is not part of program serialization.
     ///
     /// # Errors
     ///
-    /// Returns an error if the budget can't be derived or preparing any of the pools fails.
+    /// Returns an error if the threshold of `state` is 0 or the budget can't be derived.
     pub fn new(
         net: &'a N,
         state: &'a mut ShamirState<Fr>,
         program: &Program,
     ) -> eyre::Result<Self> {
+        let threshold = gadgets::shamir_threshold(state)?;
         let budget = ShamirBudget::of(program)?;
-        state.reserve(net, budget.total_pairs(state.threshold)?)?;
-        let mut pools = BitPools::default();
-        pools.edabits.prepare(budget.edabits, net, state)?;
-        pools.dabits.prepare(budget.dabits, net, state)?;
-        let poseidon2 = poseidon2::preprocess_shamir(budget.poseidon2_masks, net, state)?;
         Ok(Self {
             net,
             state,
-            pools,
-            poseidon2,
+            threshold,
+            phase: Phase::Planned(budget),
+            pools: BitPools::default(),
+            poseidon2: poseidon2::ShamirPoseidon2Preprocessing::empty(),
         })
+    }
+
+    /// The pairs this run was budgeted, and how many of them it has consumed so far.
+    fn pairs_budgeted_and_consumed(&self) -> eyre::Result<(usize, usize)> {
+        let Phase::Prepared { pairs_start, pairs } = self.phase else {
+            eyre::bail!("the Shamir driver was used before it was prepared");
+        };
+        Ok((pairs, self.state.pairs_used() - pairs_start))
+    }
+
+    /// Fails if what is left of the prepared material does not cover `sites` sites of `per_site`.
+    /// Called before every draw: `mpc-core` would otherwise generate what is missing on the spot,
+    /// in extra rounds of a run that [`VmDriver::finish`] then rejects anyway.
+    fn ensure_prepared(&self, per_site: PerSite, sites: usize) -> eyre::Result<()> {
+        let draw = per_site.times(sites)?;
+        let (pairs, consumed) = self.pairs_budgeted_and_consumed()?;
+        let BitPools { edabits, dabits } = &self.pools;
+        let pairs_left = pairs.saturating_sub(consumed);
+        eyre::ensure!(
+            draw.edabits <= edabits.len()
+                && draw.dabits <= dabits.len()
+                && draw.online_pairs <= pairs_left,
+            "Shamir budget exhausted: a draw of {} edaBits, {} daBits and {} pairs exceeds the \
+             {} edaBits, {} daBits and {} pairs left",
+            draw.edabits,
+            draw.dabits,
+            draw.online_pairs,
+            edabits.len(),
+            dabits.len(),
+            pairs_left
+        );
+        Ok(())
     }
 
     /// Verifies that the bit pools were used up exactly: no value took bits that were not
@@ -81,6 +133,20 @@ impl<'a, N: Network> ShamirDriver<'a, N> {
     }
 }
 
+/// `digest` bound to the sharing, so parties that agree on the program but not on the number of
+/// parties or the threshold disagree on the result.
+fn sharing_digest(digest: [u8; 32], parties: usize, threshold: NonZeroUsize) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+
+    let as_u64 = |count: usize| u64::try_from(count).expect("a party count fits in u64");
+    let mut hasher = Sha256::new();
+    hasher.update(b"taceo-circom-mpc-vm/shamir-sharing/v1\0");
+    hasher.update(digest);
+    hasher.update(as_u64(parties).to_le_bytes());
+    hasher.update(as_u64(threshold.get()).to_le_bytes());
+    <[u8; 32]>::from(hasher.finalize())
+}
+
 /// The parties whose digest differs from `digest`, given every party's digest by id.
 fn disagreeing_parties(digests: &[[u8; 32]], digest: [u8; 32]) -> Vec<usize> {
     digests
@@ -94,27 +160,49 @@ fn disagreeing_parties(digests: &[[u8; 32]], digest: [u8; 32]) -> Vec<usize> {
 impl<N: Network> VmDriver for ShamirDriver<'_, N> {
     type Share = ShamirPrimeFieldShare<Fr>;
 
+    /// One reservation of correlated randomness pairs, then the edaBits, the daBits and the
+    /// Poseidon2 masks. Does nothing when called again.
+    fn prepare(&mut self) -> eyre::Result<()> {
+        let Phase::Planned(budget) = self.phase else {
+            return Ok(());
+        };
+        let (net, pairs) = (self.net, budget.total_pairs(self.threshold)?);
+        let pairs_start = self.state.pairs_used();
+        self.state.reserve(net, pairs)?;
+        self.pools
+            .edabits
+            .prepare(budget.edabits, net, self.state)?;
+        self.pools.dabits.prepare(budget.dabits, net, self.state)?;
+        self.poseidon2 = poseidon2::preprocess_shamir(budget.poseidon2_masks, net, self.state)?;
+        self.phase = Phase::Prepared { pairs_start, pairs };
+        Ok(())
+    }
+
+    /// Checks the pairs this run consumed against its budget. Pairs that another run or protocol
+    /// consumed or reserved on the same state do not count.
     fn finish(&mut self) -> eyre::Result<()> {
+        let (pairs, consumed) = self.pairs_budgeted_and_consumed()?;
         self.poseidon2.ensure_consumed()?;
         self.ensure_pools_exact()?;
         eyre::ensure!(
-            self.state.pairs_used() == self.state.reserved(),
-            "Shamir budget mismatch: {} correlated randomness pairs consumed, {} reserved",
-            self.state.pairs_used(),
-            self.state.reserved()
+            consumed == pairs,
+            "Shamir budget mismatch: {consumed} correlated randomness pairs consumed, {pairs} \
+             budgeted"
         );
         Ok(())
     }
 
-    /// One broadcast round of 32 bytes per link: send `digest` to every other party and compare
-    /// theirs. Every party that sees a mismatch aborts, so a single disagreeing party stops all.
+    /// One broadcast round of 32 bytes per link: send `digest`, bound to the number of parties
+    /// and the threshold, to every other party and compare theirs. Every party that sees a
+    /// mismatch aborts, so a single disagreeing party stops all.
     fn check_agreement(&mut self, digest: [u8; 32]) -> eyre::Result<()> {
+        let digest = sharing_digest(digest, self.state.num_parties, self.threshold);
         let digests = self.net.broadcast(self.state.num_parties, digest)?;
         let disagreeing = disagreeing_parties(&digests, digest);
         eyre::ensure!(
             disagreeing.is_empty(),
-            "consistency check failed: party {} disagrees with {:?} on the program or the public \
-             inputs",
+            "consistency check failed: party {} disagrees with {:?} on the program, the public \
+             inputs or the sharing",
             self.net.id(),
             disagreeing
         );
@@ -154,6 +242,7 @@ impl<N: Network> VmDriver for ShamirDriver<'_, N> {
     }
 
     fn mul_vec(&mut self, a: &[Self::Share], b: &[Self::Share]) -> eyre::Result<Vec<Self::Share>> {
+        self.ensure_prepared(PerSite::MULTIPLICATION, a.len())?;
         shamir::arithmetic::mul_vec(a, b, self.net, self.state)
     }
 
@@ -180,10 +269,14 @@ impl<N: Network> VmDriver for ShamirDriver<'_, N> {
         n: usize,
         inputs: &[Self::Share],
     ) -> eyre::Result<Vec<Self::Share>> {
+        let kind = BatchKind::Gadget(GadgetKind::Num2Bits { n });
+        self.ensure_prepared(PerSite::of(kind), inputs.len())?;
         gadgets::num2bits::shamir_trace(n, inputs, self.net, self.state, &mut self.pools)
     }
 
     fn is_zero_traces(&mut self, inputs: &[Self::Share]) -> eyre::Result<Vec<Self::Share>> {
+        let kind = BatchKind::Gadget(GadgetKind::IsZero);
+        self.ensure_prepared(PerSite::of(kind), inputs.len())?;
         gadgets::iszero::shamir_trace(inputs, self.net, self.state, &mut self.pools)
     }
 
@@ -191,11 +284,14 @@ impl<N: Network> VmDriver for ShamirDriver<'_, N> {
         &mut self,
         inputs: &[Self::Share],
     ) -> eyre::Result<Vec<IsZeroRevealTrace<Self::Share>>> {
+        self.ensure_prepared(PerSite::of(BatchKind::IsZeroReveal), inputs.len())?;
         gadgets::iszero::shamir_masked_reveal_trace(inputs, self.net, self.state)
     }
 
     fn alias_check_traces(&mut self, inputs: &[Self::Share]) -> eyre::Result<Vec<Self::Share>> {
-        gadgets::aliascheck::shamir_trace(inputs, self.net, self.state, &mut self.pools)
+        let kind = BatchKind::Gadget(GadgetKind::AliasCheck);
+        self.ensure_prepared(PerSite::of(kind), inputs.len() / aliascheck::INPUTS)?;
+        aliascheck::shamir_trace(inputs, self.net, self.state, &mut self.pools)
     }
 }
 
@@ -211,8 +307,8 @@ mod tests {
         fixtures::program(Vec::new(), &[], &[])
     }
 
-    /// Runs `f` on every party with a fresh driver for [`drawing_nothing`]. `f` must check its own
-    /// result: a failing assertion panics the party thread and fails the test.
+    /// Runs `f` on every party with a prepared driver for [`drawing_nothing`]. `f` must check its
+    /// own result: a failing assertion panics the party thread and fails the test.
     fn on_every_party(
         values: &[Fr],
         f: impl Fn(&LocalNetwork, ShamirDriver<'_, LocalNetwork>, &[ShamirPrimeFieldShare<Fr>]) + Sync,
@@ -224,7 +320,8 @@ mod tests {
                 threshold,
                 values,
                 |net, state, _pools, shares| {
-                    let driver = ShamirDriver::new(net, state, &program)?;
+                    let mut driver = ShamirDriver::new(net, state, &program)?;
+                    driver.prepare()?;
                     f(net, driver, shares);
                     Ok(shares.to_vec())
                 },
@@ -268,19 +365,92 @@ mod tests {
         });
     }
 
+    /// The state outlives the run: pairs reserved on it for what follows are not this run's.
     #[test]
-    fn finish_rejects_reserved_pairs_that_were_never_consumed() {
+    fn finish_accepts_pairs_reserved_for_what_follows_the_run() {
         on_every_party(&[], |net, mut driver, _| {
             driver
                 .state
                 .reserve(net, 3)
                 .expect("reserving three pairs succeeds");
+            driver
+                .finish()
+                .expect("pairs nobody consumed yet do not count against the run");
+        });
+    }
+
+    #[test]
+    fn finish_rejects_pairs_consumed_beyond_the_budget() {
+        on_every_party(&[], |net, mut driver, _| {
+            driver
+                .state
+                .rand_vec(net, 3)
+                .expect("drawing three random shares succeeds");
             let error = driver
                 .finish()
-                .expect_err("three reserved pairs were left over")
+                .expect_err("three pairs were consumed that the budget does not hold")
                 .to_string();
             assert!(error.contains("Shamir budget mismatch"), "{error}");
         });
+    }
+
+    /// The guard runs before the gadget does, so nothing is generated online.
+    #[test]
+    fn a_draw_beyond_the_budget_fails_before_it_generates_anything() {
+        on_every_party(&[Fr::from(5u64)], |_, mut driver, shares| {
+            let draws: [eyre::Result<Vec<_>>; 3] = [
+                driver.num2bits_traces(12, shares),
+                driver.is_zero_traces(shares),
+                driver.mul_vec(shares, shares),
+            ];
+            for draw in draws {
+                let error = draw.expect_err("the program draws nothing").to_string();
+                assert!(error.contains("Shamir budget exhausted"), "{error}");
+            }
+            assert_eq!(driver.pools.edabits.shortfall(), 0);
+            assert_eq!(driver.pools.dabits.shortfall(), 0);
+            driver.finish().expect("nothing was drawn");
+        });
+    }
+
+    #[test]
+    fn a_driver_that_was_not_prepared_rejects_draws() {
+        let program = drawing_nothing();
+        for (parties, threshold) in SHAMIR_SHARINGS {
+            test_support::run_shamir_networked(
+                LocalNetwork::new(parties),
+                threshold,
+                &[Fr::from(5u64)],
+                |net, state, _pools, shares| {
+                    let mut driver = ShamirDriver::new(net, state, &program)?;
+                    let error = driver
+                        .mul_vec(shares, shares)
+                        .expect_err("nothing was prepared")
+                        .to_string();
+                    assert!(error.contains("before it was prepared"), "{error}");
+                    Ok(shares.to_vec())
+                },
+            );
+        }
+    }
+
+    /// With a threshold of 0 every share is the secret itself.
+    #[test]
+    fn new_rejects_a_threshold_of_zero() {
+        let program = drawing_nothing();
+        test_support::run_shamir_networked(
+            LocalNetwork::new(3),
+            0,
+            &[],
+            |net, state, _pools, _shares| {
+                let error = ShamirDriver::new(net, state, &program)
+                    .err()
+                    .expect("a threshold of 0 is rejected")
+                    .to_string();
+                assert!(error.contains("threshold 0 gives no privacy"), "{error}");
+                Ok(Vec::new())
+            },
+        );
     }
 
     #[test]
@@ -303,7 +473,7 @@ mod tests {
     }
 
     #[test]
-    fn new_prepares_what_the_program_draws() {
+    fn prepare_generates_what_the_program_draws_once() {
         let program = fixtures::program(
             vec![fixtures::batch(
                 circom_mpc_program::BatchKind::Gadget(circom_mpc_program::GadgetKind::IsZero),
@@ -319,16 +489,33 @@ mod tests {
                 threshold,
                 &[],
                 |net, state, _pools, _shares| {
-                    let driver = ShamirDriver::new(net, state, &program)?;
+                    let mut driver = ShamirDriver::new(net, state, &program)?;
+                    assert!(driver.pools.edabits.is_empty(), "new generates nothing");
+                    assert_eq!(driver.state.reserved(), 0, "new reserves nothing");
                     // Two IsZero sites: an edaBit and a daBit each. Online pairs are the two of
                     // each site and the three operands of the round; the daBits take `t` each.
-                    assert_eq!(driver.pools.edabits.len(), 2);
-                    assert_eq!(driver.pools.dabits.len(), 2);
-                    assert_eq!(driver.state.reserved(), 2 * 2 + 3 + 2 * threshold);
+                    // Preparing again changes nothing.
+                    for _ in 0..2 {
+                        driver.prepare()?;
+                        assert_eq!(driver.pools.edabits.len(), 2);
+                        assert_eq!(driver.pools.dabits.len(), 2);
+                        assert_eq!(driver.state.reserved(), 2 * 2 + 3 + 2 * threshold);
+                    }
                     Ok(Vec::new())
                 },
             );
         }
+    }
+
+    #[test]
+    fn the_agreed_digest_depends_on_the_sharing() {
+        let threshold = |t| NonZeroUsize::new(t).expect("the test thresholds are not zero");
+        let digest = [7u8; 32];
+        let agreed = sharing_digest(digest, 5, threshold(2));
+        assert_eq!(agreed, sharing_digest(digest, 5, threshold(2)));
+        assert_ne!(agreed, sharing_digest(digest, 5, threshold(1)));
+        assert_ne!(agreed, sharing_digest(digest, 7, threshold(2)));
+        assert_ne!(agreed, sharing_digest([8u8; 32], 5, threshold(2)));
     }
 
     #[test]

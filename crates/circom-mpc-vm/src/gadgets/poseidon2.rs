@@ -1048,7 +1048,7 @@ impl<S> MaskPool<S> {
     }
 
     /// A pool without masks, for a program without shared Poseidon2.
-    fn empty() -> Self {
+    pub(crate) fn empty() -> Self {
         Self::new(Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
     }
 

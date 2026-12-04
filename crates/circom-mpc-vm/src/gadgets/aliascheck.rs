@@ -19,8 +19,10 @@ use mpc_core::protocols::shamir::{ShamirPrimeFieldShare, ShamirState};
 
 use super::{linear::LinearOps, num2bits};
 
+/// The inputs of one site.
+pub(crate) const INPUTS: usize = 254;
 /// The products `in[2i] * in[2i + 1]` of one site, one per part.
-pub(crate) const PRODUCTS: usize = 127;
+pub(crate) const PRODUCTS: usize = INPUTS / 2;
 /// The bits the sum of one site's parts is decomposed into.
 pub(crate) const SUM_BITS: usize = 135;
 
@@ -173,7 +175,7 @@ fn all_linear_parts<L: LinearOps>(
 ) -> (Vec<L::Share>, Vec<L::Share>) {
     let mut parts = Vec::with_capacity(products.len());
     let sums = inputs
-        .as_chunks::<254>()
+        .as_chunks::<INPUTS>()
         .0
         .iter()
         .zip(products.as_chunks::<PRODUCTS>().0)
@@ -207,7 +209,7 @@ pub fn rep3_trace<N: mpc_net::Network>(
     };
 
     eyre::ensure!(
-        !inputs.is_empty() && inputs.len().is_multiple_of(254),
+        !inputs.is_empty() && inputs.len().is_multiple_of(INPUTS),
         "AliasCheck rep3_trace: {} inputs is not a multiple of 254",
         inputs.len()
     );
@@ -234,7 +236,7 @@ pub fn rep3_trace<N: mpc_net::Network>(
 fn site_traces<S: Copy>(inputs: &[S], parts: &[S], sums: &[S], bits: &[S]) -> Vec<S> {
     let mut results = Vec::with_capacity(sums.len() * 519);
     for (((input, parts), &sum), bits) in inputs
-        .as_chunks::<254>()
+        .as_chunks::<INPUTS>()
         .0
         .iter()
         .zip(parts.as_chunks::<PRODUCTS>().0)
@@ -267,7 +269,7 @@ pub(crate) fn shamir_trace<N: mpc_net::Network>(
     use mpc_core::protocols::shamir::arithmetic;
 
     eyre::ensure!(
-        !inputs.is_empty() && inputs.len().is_multiple_of(254),
+        !inputs.is_empty() && inputs.len().is_multiple_of(INPUTS),
         "AliasCheck shamir_trace: {} inputs is not a multiple of 254",
         inputs.len()
     );
