@@ -2,9 +2,20 @@
 
 pub(crate) mod aliascheck;
 pub(crate) mod iszero;
+mod linear;
 pub(crate) mod num2bits;
 pub mod poseidon2;
 mod poseidon2_constants;
+
+/// The preprocessed bit material the Shamir gadgets draw on: an edaBit per decomposed value and a
+/// daBit per bit moved between GF(2^8) and the field.
+#[derive(Default)]
+pub struct BitPools {
+    /// edaBits, which mask one decomposition each.
+    pub edabits: mpc_core::protocols::shamir::bits::EdaBits<ark_bn254::Fr>,
+    /// daBits, which convert one bit each.
+    pub dabits: mpc_core::protocols::shamir::bits::DaBits<ark_bn254::Fr>,
+}
 
 /// Batched arithmetic-to-binary conversion using the strategy selected on
 /// [`mpc_core::protocols::rep3::Rep3State`].
@@ -37,9 +48,13 @@ pub(crate) mod test_support {
         Rep3PrimeFieldShare, Rep3State, combine_field_elements, conversion::A2BType,
         share_field_element,
     };
+    use mpc_core::protocols::shamir::{
+        self, ShamirPreprocessing, ShamirPrimeFieldShare, ShamirState,
+    };
     use mpc_net::{Network, local::LocalNetwork};
     use rand::thread_rng;
 
+    use super::BitPools;
     use crate::counting_net::CountingNet;
 
     /// Secret-shares `values` and runs `f` on each of the 3 parties' own network/state/shares,
@@ -180,5 +195,70 @@ pub(crate) mod test_support {
             .try_into()
             .expect("LocalNetwork always has exactly three parties");
         (result, RoundCounts { by_party })
+    }
+
+    /// The `(parties, threshold)` pairs the Shamir tests run at: the smallest sharing, and one
+    /// with more parties and a higher threshold.
+    pub(crate) const SHAMIR_SHARINGS: [(usize, usize); 2] = [(3, 1), (5, 2)];
+
+    /// Secret-shares `values` with Shamir at `threshold` over `networks` (one per party), runs
+    /// `f` on each party's own network/state/bit pools/shares and reconstructs what it returns.
+    pub(crate) fn run_shamir_networked<N: Network>(
+        networks: Vec<N>,
+        threshold: usize,
+        values: &[Fr],
+        f: impl Fn(
+            &N,
+            &mut ShamirState<Fr>,
+            &mut BitPools,
+            &[ShamirPrimeFieldShare<Fr>],
+        ) -> eyre::Result<Vec<ShamirPrimeFieldShare<Fr>>>
+        + Sync,
+    ) -> (Vec<Fr>, Vec<N>) {
+        let parties = networks.len();
+        let shares = shamir::share_field_elements(values, threshold, parties, &mut thread_rng());
+        let (witnesses, networks): (Vec<Vec<ShamirPrimeFieldShare<Fr>>>, Vec<N>) =
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = networks
+                    .into_iter()
+                    .zip(&shares)
+                    .map(|(net, own_shares)| {
+                        let f = &f;
+                        scope.spawn(move || {
+                            let mut state: ShamirState<Fr> =
+                                ShamirPreprocessing::new(parties, threshold, 0, &net)
+                                    .expect("preprocessing over a fresh LocalNetwork does not fail")
+                                    .into();
+                            let mut pools = BitPools::default();
+                            let witness = f(&net, &mut state, &mut pools, own_shares)
+                                .expect("the test closure must succeed on well-formed shares");
+                            (witness, net)
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("a test party thread must not panic"))
+                    .unzip()
+            });
+        let coeffs: Vec<usize> = (1..=parties).collect();
+        let combined = shamir::combine_field_elements(&witnesses, &coeffs, threshold)
+            .expect("every party returned the same number of shares");
+        (combined, networks)
+    }
+
+    /// [`run_shamir_networked`] over a plain `LocalNetwork` of `parties` parties.
+    pub(crate) fn run_shamir(
+        (parties, threshold): (usize, usize),
+        values: &[Fr],
+        f: impl Fn(
+            &LocalNetwork,
+            &mut ShamirState<Fr>,
+            &mut BitPools,
+            &[ShamirPrimeFieldShare<Fr>],
+        ) -> eyre::Result<Vec<ShamirPrimeFieldShare<Fr>>>
+        + Sync,
+    ) -> Vec<Fr> {
+        run_shamir_networked(LocalNetwork::new(parties), threshold, values, f).0
     }
 }

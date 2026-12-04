@@ -198,3 +198,131 @@ pub mod rep3 {
         (combine_witness(w0, w1, w2), [p0, p1, p2], [o0, o1, o2])
     }
 }
+
+/// The `n`-party in-process Shamir harness: the counterpart of [`rep3`] for any number of parties
+/// and any threshold `t` with `2t + 1 <= n`.
+#[cfg(feature = "local")]
+pub mod shamir {
+    use ark_bn254::Fr;
+    use circom_mpc_program::{Bank, Program};
+    use circom_mpc_vm::{Vm, Witness};
+    use mpc_core::protocols::shamir::{
+        self, ShamirPreprocessing, ShamirPrimeFieldShare, ShamirState,
+    };
+    use mpc_net::local::LocalNetwork;
+
+    /// The sharings the tests run at: `(parties, threshold)`.
+    pub const SHARINGS: [(usize, usize); 2] = [(3, 1), (5, 2)];
+
+    /// A fresh [`ShamirState`] for this party, with no preprocessing: everything the VM needs is
+    /// prepared by its driver.
+    pub fn fresh_state(
+        net: &LocalNetwork,
+        (parties, threshold): (usize, usize),
+    ) -> eyre::Result<ShamirState<Fr>> {
+        Ok(ShamirPreprocessing::new(parties, threshold, 0, net)?.into())
+    }
+
+    /// One row per party, holding that party's share of every `Shared`-domain input, in the order
+    /// `Program::classify_inputs` visits them.
+    pub fn share_inputs(
+        program: &Program,
+        values: &[Fr],
+        (parties, threshold): (usize, usize),
+    ) -> Vec<Vec<ShamirPrimeFieldShare<Fr>>> {
+        let shared: Vec<Fr> = program
+            .input_domains()
+            .iter()
+            .zip(values)
+            .filter(|(bank, _)| matches!(bank, Bank::Shared))
+            .map(|(_, &v)| v)
+            .collect();
+        shamir::share_field_elements(&shared, threshold, parties, &mut rand::thread_rng())
+    }
+
+    /// Stitches the parties' identical `public_inputs` prefix back together with their
+    /// secret-shared remainders, reconstructing the full flat witness in original witness order.
+    pub fn combine_witness(
+        witnesses: Vec<Witness<ShamirPrimeFieldShare<Fr>>>,
+        threshold: usize,
+    ) -> Vec<Fr> {
+        let coeffs: Vec<usize> = (1..=witnesses.len()).collect();
+        let mut full = witnesses[0].public_inputs.clone();
+        let shares: Vec<_> = witnesses.into_iter().map(|w| w.witness).collect();
+        full.extend(
+            shamir::combine_field_elements(&shares, &coeffs, threshold)
+                .expect("every party returned a witness of the same length"),
+        );
+        full
+    }
+
+    /// Runs `values` through a real Shamir execution and returns the reconstructed witness.
+    ///
+    /// # Panics
+    ///
+    /// Panics if any party fails.
+    pub fn run_witness(program: &Program, values: &[Fr], sharing: (usize, usize)) -> Vec<Fr> {
+        let shares = share_inputs(program, values, sharing);
+        let witnesses: Vec<_> = std::thread::scope(|scope| {
+            LocalNetwork::new(sharing.0)
+                .into_iter()
+                .zip(&shares)
+                .map(|(net, own)| {
+                    scope.spawn(move || {
+                        let mut state = fresh_state(&net, sharing).unwrap();
+                        let vm = Vm::shamir(program, &net, &mut state).unwrap();
+                        let mut next = own.iter();
+                        let inputs = program
+                            .classify_inputs(values, |_v| *next.next().unwrap())
+                            .unwrap();
+                        vm.run(&inputs).unwrap()
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|h| h.join().unwrap())
+                .collect()
+        });
+        combine_witness(witnesses, sharing.1)
+    }
+
+    /// Runs [`Vm::run_checked`] on every party, where party `i` uses `programs[i]` and the public
+    /// inputs in `values[i]`. Secret inputs are shared from `values[0]` according to
+    /// `programs[0]`, so all programs must declare the same input domains. Returns each party's
+    /// own result, so a test can check that every party aborts.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `programs` and `values` do not both have one entry per party.
+    pub fn run_checked_per_party(
+        programs: &[&Program],
+        values: &[&[Fr]],
+        threshold: usize,
+    ) -> Vec<eyre::Result<Witness<ShamirPrimeFieldShare<Fr>>>> {
+        let parties = programs.len();
+        assert_eq!(values.len(), parties, "one value list per party");
+        let sharing = (parties, threshold);
+        let shares = share_inputs(programs[0], values[0], sharing);
+        std::thread::scope(|scope| {
+            LocalNetwork::new(parties)
+                .into_iter()
+                .zip(&shares)
+                .enumerate()
+                .map(|(party, (net, own))| {
+                    scope.spawn(move || {
+                        let program = programs[party];
+                        let mut state = fresh_state(&net, sharing)?;
+                        let vm = Vm::shamir(program, &net, &mut state)?;
+                        let mut next = own.iter();
+                        let inputs =
+                            program.classify_inputs(values[party], |_v| *next.next().unwrap())?;
+                        vm.run_checked(&inputs)
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|h| h.join().unwrap())
+                .collect()
+        })
+    }
+}

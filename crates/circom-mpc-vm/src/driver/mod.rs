@@ -1,8 +1,10 @@
 //! `VmDriver`: the pluggable backend `Vm::run` executes a `Program` against - either
-//! `plain::PlainDriver` (single-party, the reference driver) or a real three-party rep3 driver.
+//! `plain::PlainDriver` (single-party, the reference driver), a real three-party rep3 driver or an
+//! `n`-party Shamir driver.
 
 pub mod plain;
 pub mod rep3;
+pub mod shamir;
 
 use ark_bn254::Fr;
 

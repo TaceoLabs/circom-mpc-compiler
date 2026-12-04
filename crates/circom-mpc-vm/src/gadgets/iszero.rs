@@ -5,6 +5,8 @@
 use ark_bn254::Fr;
 use ark_ff::{Field, One, Zero};
 
+use mpc_core::protocols::shamir::{ShamirPrimeFieldShare, ShamirState};
+
 use crate::driver::IsZeroRevealTrace;
 
 /// `[out, inv]`.
@@ -133,6 +135,82 @@ pub fn rep3_masked_reveal_trace<N: mpc_net::Network>(
         .collect())
 }
 
+/// The Shamir twin of [`rep3_trace`], batched across every site: test every input for zero over
+/// GF(2^8) with an edaBit, move the result into the field with a daBit, and mask `in` by it before
+/// inverting, so a genuine zero is never inverted.
+///
+/// # Errors
+///
+/// Returns an error if any underlying computation/network round fails.
+pub fn shamir_trace<N: mpc_net::Network>(
+    inputs: &[ShamirPrimeFieldShare<Fr>],
+    net: &N,
+    state: &mut ShamirState<Fr>,
+    pools: &mut super::BitPools,
+) -> eyre::Result<Vec<ShamirPrimeFieldShare<Fr>>> {
+    use mpc_core::protocols::shamir::{arithmetic, bits};
+
+    let zero_bits = bits::eq_zero_binary(inputs, &mut pools.edabits, net, state)?;
+    let is_zero = bits::to_field(&zero_bits, &mut pools.dabits, net, state)?;
+    let inv_input: Vec<_> = inputs
+        .iter()
+        .zip(&is_zero)
+        .map(|(&x, &z)| arithmetic::add(x, z))
+        .collect();
+    let invs = arithmetic::inv_vec(&inv_input, net, state)?;
+
+    let mut results = Vec::with_capacity(inputs.len() * 2);
+    for (iz, inv) in is_zero.into_iter().zip(invs) {
+        results.push(iz);
+        results.push(arithmetic::sub(inv, iz));
+    }
+    Ok(results)
+}
+
+/// The Shamir twin of [`rep3_masked_reveal_trace`]: each input is multiplied by its own fresh
+/// random mask and the products are opened together, in one round. The same statistical-soundness
+/// tradeoff applies.
+///
+/// # Panics
+///
+/// Never panics: `product.inverse()` is only called once `product` is known non-zero.
+///
+/// # Errors
+///
+/// Returns an error if `inputs` is empty, or the underlying computation/network round fails.
+pub fn shamir_masked_reveal_trace<N: mpc_net::Network>(
+    inputs: &[ShamirPrimeFieldShare<Fr>],
+    net: &N,
+    state: &mut ShamirState<Fr>,
+) -> eyre::Result<Vec<IsZeroRevealTrace<ShamirPrimeFieldShare<Fr>>>> {
+    use mpc_core::protocols::shamir::arithmetic;
+
+    eyre::ensure!(!inputs.is_empty(), "masked IsZero/Reveal batch is empty");
+
+    let masks = state.rand_vec(net, inputs.len())?;
+    let opened = arithmetic::mul_open_vec(inputs, &masks, net, state)?;
+    Ok(masks
+        .into_iter()
+        .zip(opened)
+        .map(|(mask, product)| {
+            if product.is_zero() {
+                IsZeroRevealTrace {
+                    is_zero: arithmetic::promote_to_trivial_share(Fr::one()),
+                    inverse: ShamirPrimeFieldShare::default(),
+                    revealed: Fr::one(),
+                }
+            } else {
+                let inverse = product.inverse().expect("non-zero product checked above");
+                IsZeroRevealTrace {
+                    is_zero: ShamirPrimeFieldShare::default(),
+                    inverse: arithmetic::mul_public(mask, inverse),
+                    revealed: Fr::zero(),
+                }
+            }
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use ark_bn254::Fr;
@@ -227,6 +305,63 @@ mod tests {
             assert_eq!(
                 rounds_one.by_party, rounds_four.by_party,
                 "round count must not scale with site count for {strategy:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn shamir_agrees_with_plain_on_zero_and_nonzero() {
+        use crate::gadgets::test_support::{SHAMIR_SHARINGS, run_shamir};
+
+        let values = [Fr::zero(), Fr::from(7u64), -Fr::one(), Fr::zero()];
+        let expected: Vec<Fr> = values.iter().flat_map(|&x| plain_trace(x)).collect();
+        for sharing in SHAMIR_SHARINGS {
+            let got = run_shamir(sharing, &values, |net, state, pools, shares| {
+                shamir_trace(shares, net, state, pools)
+            });
+            assert_eq!(got, expected, "sharing={sharing:?}");
+        }
+    }
+
+    #[test]
+    fn shamir_masked_reveal_matches_plain_semantics() {
+        use crate::gadgets::test_support::{SHAMIR_SHARINGS, run_shamir_networked};
+        use mpc_net::{Network as _, local::LocalNetwork};
+
+        let values = [Fr::zero(), Fr::from(7u64), Fr::zero()];
+        for (parties, threshold) in SHAMIR_SHARINGS {
+            // The shares of `is_zero` and `inverse` are packed into one result vector.
+            let revealed = std::sync::Mutex::new(Vec::new());
+            let (got, _) = run_shamir_networked(
+                LocalNetwork::new(parties),
+                threshold,
+                &values,
+                |net, state, _pools, shares| {
+                    let traces = shamir_masked_reveal_trace(shares, net, state)?;
+                    if net.id() == 0 {
+                        *revealed
+                            .lock()
+                            .expect("no test thread panics holding the lock") =
+                            traces.iter().map(|t| t.revealed).collect();
+                    }
+                    Ok(traces.iter().flat_map(|t| [t.is_zero, t.inverse]).collect())
+                },
+            );
+            let expected: Vec<Fr> = values
+                .iter()
+                .flat_map(|&x| {
+                    let [out, inv] = plain_trace(x);
+                    [out, inv]
+                })
+                .collect();
+            assert_eq!(got, expected, "sharing=({parties}, {threshold})");
+            let revealed = revealed
+                .into_inner()
+                .expect("no test thread panics holding the lock");
+            assert_eq!(
+                revealed,
+                [Fr::one(), Fr::zero(), Fr::one()],
+                "sharing=({parties}, {threshold})"
             );
         }
     }

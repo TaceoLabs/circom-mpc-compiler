@@ -26,6 +26,14 @@ use mpc_core::MpcState as _;
 
 use super::poseidon2_constants::{RoundConstants, partial_rounds};
 
+mod shamir;
+
+pub use shamir::ShamirPoseidon2Service;
+pub(crate) use shamir::{
+    ShamirPoseidon2Preprocessing, preprocess_shamir, preprocessing_pairs,
+    shamir_trace_requested_preprocessed,
+};
+
 // --- Signal counts, mirroring the circuit's own template structure ---
 
 /// `Acc(n)`: `[out][in[n]][sums[n]]`.
@@ -1004,20 +1012,50 @@ pub(crate) fn mask_budget(program: &crate::Program) -> eyre::Result<usize> {
     Ok(total)
 }
 
-/// The correlated randomness [`Rep3Ops::sbox_layer`] consumes: `r` and its powers `r²..r⁵`, one
-/// entry per s-box element across every shared Poseidon2 service in one program execution. The
-/// pool is prepared once, then disjoint slices are consumed in instruction order.
-pub(crate) struct Rep3Poseidon2Preprocessing {
-    r: Vec<mpc_core::protocols::rep3::Rep3PrimeFieldShare<Fr>>,
-    r2: Vec<mpc_core::protocols::rep3::Rep3PrimeFieldShare<Fr>>,
-    r3: Vec<mpc_core::protocols::rep3::Rep3PrimeFieldShare<Fr>>,
-    r4: Vec<mpc_core::protocols::rep3::Rep3PrimeFieldShare<Fr>>,
-    r5: Vec<mpc_core::protocols::rep3::Rep3PrimeFieldShare<Fr>>,
+/// The correlated randomness an s-box layer consumes: `r` and its powers `r²..r⁵`, one entry per
+/// s-box element across every shared Poseidon2 service in one program execution. The pool is
+/// prepared once, then disjoint slices are consumed in instruction order.
+pub(crate) struct MaskPool<S> {
+    r: Vec<S>,
+    r2: Vec<S>,
+    r3: Vec<S>,
+    r4: Vec<S>,
+    r5: Vec<S>,
     /// How many elements of the pool have already been handed to a `sbox_layer` call.
     consumed: usize,
 }
 
-impl Rep3Poseidon2Preprocessing {
+/// The pool of the rep3 protocol.
+pub(crate) type Rep3Poseidon2Preprocessing =
+    MaskPool<mpc_core::protocols::rep3::Rep3PrimeFieldShare<Fr>>;
+
+/// One s-box layer's slice of a [`MaskPool`].
+struct MaskSlices<'a, S> {
+    r: &'a [S],
+    r2: &'a [S],
+    r3: &'a [S],
+    r4: &'a [S],
+    r5: &'a [S],
+}
+
+impl<S> MaskPool<S> {
+    /// A pool of the masks `r..r⁵`, all of the same length.
+    pub(crate) fn new(r: Vec<S>, r2: Vec<S>, r3: Vec<S>, r4: Vec<S>, r5: Vec<S>) -> Self {
+        Self {
+            r,
+            r2,
+            r3,
+            r4,
+            r5,
+            consumed: 0,
+        }
+    }
+
+    /// A pool without masks, for a program without shared Poseidon2.
+    pub(crate) fn empty() -> Self {
+        Self::new(Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
+    }
+
     fn ensure_available(&self, count: usize) -> eyre::Result<()> {
         let end = self
             .consumed
@@ -1029,6 +1067,20 @@ impl Rep3Poseidon2Preprocessing {
             self.r.len().saturating_sub(self.consumed)
         );
         Ok(())
+    }
+
+    /// Hands out the next `count` masks.
+    fn take(&mut self, count: usize) -> eyre::Result<MaskSlices<'_, S>> {
+        self.ensure_available(count)?;
+        let (start, end) = (self.consumed, self.consumed + count);
+        self.consumed = end;
+        Ok(MaskSlices {
+            r: &self.r[start..end],
+            r2: &self.r2[start..end],
+            r3: &self.r3[start..end],
+            r4: &self.r4[start..end],
+            r5: &self.r5[start..end],
+        })
     }
 
     /// Verifies the one-shot driver consumed exactly the executable program's derived budget.
@@ -1043,6 +1095,70 @@ impl Rep3Poseidon2Preprocessing {
     }
 }
 
+/// The local half of a masked s-box layer: given the opened `y = x - r` of every element, `x^2`,
+/// `x^4` and `x^5` are linear combinations of `y` (public) and the masks, by binomial expansion.
+/// Every index is independent, so this is embarrassingly parallel.
+fn expand_masked_sbox<L: super::linear::LinearOps>(
+    ops: &L,
+    y: &[Fr],
+    masks: &MaskSlices<'_, L::Share>,
+    out: &mut Vec<SboxTrace<L::Share>>,
+) {
+    use rayon::prelude::*;
+
+    // `with_min_len` keeps small batches (the common case: `sites * t` is usually a handful of
+    // elements) on the calling thread instead of paying rayon's dispatch overhead, matching
+    // `mpc-core`'s own `local_mul_vec` threshold.
+    (0..y.len())
+        .into_par_iter()
+        .with_min_len(1024)
+        .map(|i| {
+            let (y, r, r2, r3, r4, r5) = (
+                y[i],
+                masks.r[i],
+                masks.r2[i],
+                masks.r3[i],
+                masks.r4[i],
+                masks.r5[i],
+            );
+            let y2 = y * y;
+            let y3 = y2 * y;
+            let y4 = y3 * y;
+            let y5 = y4 * y;
+            // The binomial coefficients as doublings and additions, each cheaper than the field
+            // multiplication by a constant it replaces.
+            let times4 = |v: Fr| v.double().double();
+            let times5 = |v: Fr| times4(v) + v;
+
+            // x^2 = y^2 + 2yr + r2
+            let mut square = ops.mul_public(r, y.double());
+            square = ops.add(square, r2);
+            square = ops.add_public(square, y2);
+
+            // x^4 = y^4 + 4y^3 r + 6y^2 r2 + 4y r3 + r4
+            let mut pow4 = ops.mul_public(r, times4(y3));
+            pow4 = ops.add(pow4, ops.mul_public(r2, times4(y2) + y2.double()));
+            pow4 = ops.add(pow4, ops.mul_public(r3, times4(y)));
+            pow4 = ops.add(pow4, r4);
+            pow4 = ops.add_public(pow4, y4);
+
+            // x^5 = y^5 + 5y^4 r + 10y^3 r2 + 10y^2 r3 + 5y r4 + r5
+            let mut fifth = ops.mul_public(r, times5(y4));
+            fifth = ops.add(fifth, ops.mul_public(r2, times5(y3).double()));
+            fifth = ops.add(fifth, ops.mul_public(r3, times5(y2).double()));
+            fifth = ops.add(fifth, ops.mul_public(r4, times5(y)));
+            fifth = ops.add(fifth, r5);
+            fifth = ops.add_public(fifth, y5);
+
+            SboxTrace {
+                square,
+                pow4,
+                out: fifth,
+            }
+        })
+        .collect_into_vec(out);
+}
+
 /// Prepares `r, r², r³, r⁴, r⁵` for a complete program execution in exactly three rounds,
 /// independent of `total_elements`. A zero budget is represented by empty vectors and performs no
 /// network operation.
@@ -1054,14 +1170,7 @@ pub(crate) fn preprocess_rep3<N: mpc_net::Network>(
     use mpc_core::protocols::rep3::arithmetic;
 
     if total_elements == 0 {
-        return Ok(Rep3Poseidon2Preprocessing {
-            r: Vec::new(),
-            r2: Vec::new(),
-            r3: Vec::new(),
-            r4: Vec::new(),
-            r5: Vec::new(),
-            consumed: 0,
-        });
+        return Ok(MaskPool::empty());
     }
 
     let n = total_elements;
@@ -1083,14 +1192,7 @@ pub(crate) fn preprocess_rep3<N: mpc_net::Network>(
     let r5 = r35.split_off(n);
     let r3 = r35;
 
-    Ok(Rep3Poseidon2Preprocessing {
-        r,
-        r2,
-        r3,
-        r4,
-        r5,
-        consumed: 0,
-    })
+    Ok(MaskPool::new(r, r2, r3, r4, r5))
 }
 
 /// rep3 backend. The s-box uses the masked-opening trick (see [`Rep3Ops::sbox_layer`]) so a whole
@@ -1133,76 +1235,17 @@ impl<N: mpc_net::Network> Ops for Rep3Ops<'_, N> {
         out: &mut Vec<SboxTrace<Self::V>>,
     ) -> eyre::Result<()> {
         use mpc_core::protocols::rep3::arithmetic;
-        use rayon::prelude::*;
 
-        let n = xs.len();
-        self.pool.ensure_available(n)?;
-        let pool = &mut *self.pool;
-        let start = pool.consumed;
-        let end = start + n;
-        pool.consumed = end;
-        let (r, r2, r3, r4, r5) = (
-            &pool.r[start..end],
-            &pool.r2[start..end],
-            &pool.r3[start..end],
-            &pool.r4[start..end],
-            &pool.r5[start..end],
-        );
-
+        let masks = self.pool.take(xs.len())?;
         // The one round that scales with the layer.
         let masked: Vec<Self::V> = xs
             .iter()
-            .zip(r)
+            .zip(masks.r)
             .map(|(x, r)| arithmetic::sub(*x, *r))
             .collect();
         let y = arithmetic::open_vec(&masked, self.net)?;
-        let id = self.state.id;
-        // Every index is an independent local linear combination (see the doc above - the one
-        // network round already happened in `open_vec`), so this is embarrassingly parallel.
-        // `with_min_len` keeps small batches (the common case: `sites * t` is usually a handful of
-        // elements) on the calling thread instead of paying rayon's dispatch overhead, matching
-        // `mpc-core`'s own `local_mul_vec` threshold.
-        (0..n)
-            .into_par_iter()
-            .with_min_len(1024)
-            .map(|i| {
-                let (y, r, r2, r3, r4, r5) = (y[i], r[i], r2[i], r3[i], r4[i], r5[i]);
-                let y2 = y * y;
-                let y3 = y2 * y;
-                let y4 = y3 * y;
-                let y5 = y4 * y;
-                // The binomial coefficients as doublings and additions, each cheaper than the
-                // field multiplication by a constant it replaces.
-                let times4 = |v: Fr| v.double().double();
-                let times5 = |v: Fr| times4(v) + v;
-
-                // x^2 = y^2 + 2yr + r2
-                let mut square = arithmetic::mul_public(r, y.double());
-                square = arithmetic::add(square, r2);
-                square = arithmetic::add_public(square, y2, id);
-
-                // x^4 = y^4 + 4y^3 r + 6y^2 r2 + 4y r3 + r4
-                let mut pow4 = arithmetic::mul_public(r, times4(y3));
-                pow4 = arithmetic::add(pow4, arithmetic::mul_public(r2, times4(y2) + y2.double()));
-                pow4 = arithmetic::add(pow4, arithmetic::mul_public(r3, times4(y)));
-                pow4 = arithmetic::add(pow4, r4);
-                pow4 = arithmetic::add_public(pow4, y4, id);
-
-                // x^5 = y^5 + 5y^4 r + 10y^3 r2 + 10y^2 r3 + 5y r4 + r5
-                let mut fifth = arithmetic::mul_public(r, times5(y4));
-                fifth = arithmetic::add(fifth, arithmetic::mul_public(r2, times5(y3).double()));
-                fifth = arithmetic::add(fifth, arithmetic::mul_public(r3, times5(y2).double()));
-                fifth = arithmetic::add(fifth, arithmetic::mul_public(r4, times5(y)));
-                fifth = arithmetic::add(fifth, r5);
-                fifth = arithmetic::add_public(fifth, y5, id);
-
-                SboxTrace {
-                    square,
-                    pow4,
-                    out: fifth,
-                }
-            })
-            .collect_into_vec(out);
+        let ops = super::linear::Rep3Linear { id: self.state.id };
+        expand_masked_sbox(&ops, &y, &masks, out);
         Ok(())
     }
 }
@@ -1244,20 +1287,32 @@ fn rep3_walk<N: mpc_net::Network>(
     preprocessing: &mut Rep3Poseidon2Preprocessing,
     outputs: Vec<SiteOutput<'_, mpc_core::protocols::rep3::Rep3PrimeFieldShare<Fr>>>,
 ) -> eyre::Result<()> {
-    let required = mask_elements(t, outputs.len())?;
-    preprocessing.ensure_available(required)?;
-    let consumed_before = preprocessing.consumed;
-    let rc = RoundConstants::load(t)?;
     let mut ops = Rep3Ops {
         net,
         state: rep3_state,
         pool: preprocessing,
     };
-    walk(&mut ops, t, states, rc, outputs)?;
+    walk_spending_pool(&mut ops, |ops| &*ops.pool, t, states, outputs)
+}
+
+/// Walks every site of `states` into its `outputs` entry with `ops`, and checks that exactly the
+/// masks the sites need were taken from the pool that `pool` selects out of `ops`.
+fn walk_spending_pool<O: Ops, S>(
+    ops: &mut O,
+    pool: impl Fn(&O) -> &MaskPool<S>,
+    t: usize,
+    states: &[O::V],
+    outputs: Vec<SiteOutput<'_, O::V>>,
+) -> eyre::Result<()> {
+    let required = mask_elements(t, outputs.len())?;
+    pool(ops).ensure_available(required)?;
+    let consumed_before = pool(ops).consumed;
+    let rc = RoundConstants::load(t)?;
+    walk(ops, t, states, rc, outputs)?;
+    let consumed = pool(ops).consumed - consumed_before;
     eyre::ensure!(
-        ops.pool.consumed - consumed_before == required,
-        "Poseidon2(t={t}) consumed {} masks, expected {required}",
-        ops.pool.consumed - consumed_before
+        consumed == required,
+        "Poseidon2(t={t}) consumed {consumed} masks, expected {required}"
     );
     Ok(())
 }

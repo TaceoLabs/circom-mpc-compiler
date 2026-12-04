@@ -184,3 +184,115 @@ fn program_digest_survives_a_serialization_round_trip() {
     let read = Program::read(&mut bytes.as_slice()).unwrap();
     assert_eq!(read.digest(), program.digest());
 }
+
+/// The same checks for `n` parties under Shamir: every party compares its digest with every
+/// other party's, so one deviating party out of five stops all five.
+mod shamir {
+    use circom_mpc_compiler_tests::fixtures::shamir as fixtures;
+
+    use super::*;
+
+    const PARTIES: usize = 5;
+    const THRESHOLD: usize = 2;
+
+    fn assert_all_abort(results: Vec<eyre::Result<impl std::fmt::Debug>>) {
+        assert_eq!(results.len(), PARTIES);
+        for (party, result) in results.into_iter().enumerate() {
+            let err = result.expect_err("every party must abort when any party disagrees");
+            assert!(
+                err.to_string().contains("consistency check failed"),
+                "party {party}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn agreeing_parties_get_the_same_witness_as_an_unchecked_run() {
+        let program = compile("multiplier2_public");
+        let values = fr([4, 10]);
+        let values: &[Fr] = &values;
+        let results =
+            fixtures::run_checked_per_party(&[&program; PARTIES], &[values; PARTIES], THRESHOLD);
+        let witnesses: Vec<_> = results.into_iter().map(Result::unwrap).collect();
+        let checked = fixtures::combine_witness(witnesses, THRESHOLD);
+        assert_eq!(
+            checked,
+            fixtures::run_witness(&program, values, (PARTIES, THRESHOLD))
+        );
+        assert_eq!(checked[1], Fr::from(40u64));
+    }
+
+    #[test]
+    fn a_party_with_a_different_public_input_aborts_every_party() {
+        let program = compile("multiplier2_public");
+        let honest = fr([4, 10]);
+        let deviating = fr([5, 10]);
+        assert_all_abort(fixtures::run_checked_per_party(
+            &[&program; PARTIES],
+            &[&honest[..], &honest, &honest, &honest, &deviating],
+            THRESHOLD,
+        ));
+    }
+
+    #[test]
+    fn a_party_with_a_different_program_aborts_every_party() {
+        let program = compile("multiplier2_public");
+        let other = compile("multiplier2_public_offset");
+        let values = fr([4, 10]);
+        let values: &[Fr] = &values;
+        assert_all_abort(fixtures::run_checked_per_party(
+            &[&program, &program, &other, &program, &program],
+            &[values; PARTIES],
+            THRESHOLD,
+        ));
+    }
+
+    /// A party that fails locally before the exchange must still take part in it, so its peers
+    /// abort with the consistency error instead of blocking.
+    #[test]
+    fn a_party_with_a_local_input_error_aborts_every_party() {
+        use mpc_net::local::LocalNetwork;
+
+        let program = compile("multiplier2_public");
+        let values = fr([4, 10]);
+        let sharing = (PARTIES, THRESHOLD);
+        let shares = fixtures::share_inputs(&program, &values, sharing);
+        let results: Vec<_> = std::thread::scope(|scope| {
+            LocalNetwork::new(PARTIES)
+                .into_iter()
+                .zip(&shares)
+                .enumerate()
+                .map(|(party, (net, own))| {
+                    let (program, values) = (&program, &values);
+                    scope.spawn(move || {
+                        let mut state = fixtures::fresh_state(&net, sharing).unwrap();
+                        let mut vm = Vm::shamir(program, &net, &mut state).unwrap();
+                        let inputs = program.classify_inputs(values, |_| own[0]).unwrap();
+                        // The last party supplies too few inputs.
+                        let len = if party == PARTIES - 1 {
+                            1
+                        } else {
+                            inputs.len()
+                        };
+                        vm.check_consistency(&inputs[..len])
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect()
+        });
+        let errors: Vec<String> = results
+            .into_iter()
+            .map(|r| r.expect_err("every party must abort").to_string())
+            .collect();
+        assert!(
+            errors[PARTIES - 1].contains("expected 2 inputs"),
+            "{}",
+            errors[PARTIES - 1]
+        );
+        for error in &errors[..PARTIES - 1] {
+            assert!(error.contains("consistency check failed"), "{error}");
+        }
+    }
+}

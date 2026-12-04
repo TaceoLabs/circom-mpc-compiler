@@ -4,6 +4,7 @@
 
 use ark_bn254::Fr;
 use ark_ff::{BigInteger, One, PrimeField, Zero};
+use mpc_core::protocols::shamir::{ShamirPrimeFieldShare, ShamirState, bits};
 
 /// `x`'s canonical representative, as `n` bits, least-significant first.
 #[must_use]
@@ -41,6 +42,44 @@ pub fn rep3_trace<N: mpc_net::Network>(
         all_bits.extend((0..n).map(|i| (a2b >> i).and_mask(&<Fr as FieldUint>::Uint::from(1u64))));
     }
     conversion::bit_inject_many(&all_bits, net, state)
+}
+
+/// The Shamir twin of [`rep3_trace`]: every site's input is decomposed into its low `n` bits
+/// with one edaBit per site and one daBit per bit. Bits beyond the field's width are zero, as in
+/// [`plain_trace`].
+///
+/// # Errors
+///
+/// Returns an error if any underlying computation/network round fails.
+pub fn shamir_trace<N: mpc_net::Network>(
+    n: usize,
+    inputs: &[ShamirPrimeFieldShare<Fr>],
+    net: &N,
+    state: &mut ShamirState<Fr>,
+    pools: &mut super::BitPools,
+) -> eyre::Result<Vec<ShamirPrimeFieldShare<Fr>>> {
+    let decomposed = decomposed_width(n);
+    if decomposed == 0 {
+        return Ok(Vec::new());
+    }
+    let bits = bits::decompose(
+        inputs,
+        decomposed,
+        &mut pools.edabits,
+        &mut pools.dabits,
+        net,
+        state,
+    )?;
+    let zero = ShamirPrimeFieldShare::zero_share();
+    Ok(bits
+        .into_iter()
+        .flat_map(|site| site.into_iter().chain(std::iter::repeat(zero)).take(n))
+        .collect())
+}
+
+/// How many of the `n` output bits can be nonzero: the width of the field.
+pub(crate) fn decomposed_width(n: usize) -> usize {
+    n.min(usize::try_from(Fr::MODULUS_BIT_SIZE).expect("the modulus bit size fits in usize"))
 }
 
 #[cfg(test)]
@@ -96,5 +135,22 @@ mod tests {
             max_by_strategy[0] < max_by_strategy[1],
             "Yao must remain the lower-round A2B strategy"
         );
+    }
+
+    #[test]
+    fn shamir_agrees_with_plain_across_two_sites() {
+        use crate::gadgets::test_support::{SHAMIR_SHARINGS, run_shamir};
+
+        // 12 bits, fewer than the value has when it is large, and 300, more than the field has.
+        let values = [Fr::from(0b101_1010u64), -Fr::one()];
+        for n in [12, 254, 300] {
+            let expected: Vec<Fr> = values.iter().flat_map(|&x| plain_trace(x, n)).collect();
+            for sharing in SHAMIR_SHARINGS {
+                let got = run_shamir(sharing, &values, |net, state, pools, shares| {
+                    shamir_trace(n, shares, net, state, pools)
+                });
+                assert_eq!(got, expected, "n={n} sharing={sharing:?}");
+            }
+        }
     }
 }
