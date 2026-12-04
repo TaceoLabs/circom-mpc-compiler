@@ -995,11 +995,7 @@ pub(crate) fn mask_budget(program: &crate::Program) -> eyre::Result<usize> {
         let BatchKind::Gadget(GadgetKind::Poseidon2 { t }) = batch.kind else {
             continue;
         };
-        if !batch
-            .input_slots
-            .iter()
-            .any(|input| input.bank == circom_mpc_program::Bank::Shared)
-        {
+        if !batch.has_shared_input() {
             continue;
         }
         let batch_masks = mask_elements(t.get(), batch.sites)?;
@@ -1040,7 +1036,7 @@ struct MaskSlices<'a, S> {
 
 impl<S> MaskPool<S> {
     /// A pool of the masks `r..r⁵`, all of the same length.
-    pub(crate) fn new(r: Vec<S>, r2: Vec<S>, r3: Vec<S>, r4: Vec<S>, r5: Vec<S>) -> Self {
+    fn new(r: Vec<S>, r2: Vec<S>, r3: Vec<S>, r4: Vec<S>, r5: Vec<S>) -> Self {
         Self {
             r,
             r2,
@@ -1052,7 +1048,7 @@ impl<S> MaskPool<S> {
     }
 
     /// A pool without masks, for a program without shared Poseidon2.
-    pub(crate) fn empty() -> Self {
+    fn empty() -> Self {
         Self::new(Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
     }
 

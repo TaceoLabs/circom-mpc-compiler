@@ -479,10 +479,7 @@ impl<'p, D: VmDriver> Vm<'p, D> {
         // when its result stays `Public`), but `Reveal`'s result target is unconditionally `Public`
         // even when its own inputs are `Shared` - that is its entire purpose (see
         // `GadgetKind::Reveal`), and precisely that case still needs a real `driver.open` call.
-        let needs_mpc = batch
-            .input_slots
-            .iter()
-            .any(|input| input.bank == Bank::Shared);
+        let needs_mpc = batch.has_shared_input();
 
         let result_requests: Vec<u32> = batch.result_requests.iter().map(|r| r.get()).collect();
 

@@ -4,7 +4,7 @@
 
 use ark_bn254::Fr;
 use ark_ff::{BigInteger, One, PrimeField, Zero};
-use mpc_core::protocols::shamir::{ShamirPrimeFieldShare, ShamirState, bits};
+use mpc_core::protocols::shamir::{ShamirPrimeFieldShare, ShamirState};
 
 /// `x`'s canonical representative, as `n` bits, least-significant first.
 #[must_use]
@@ -51,7 +51,7 @@ pub fn rep3_trace<N: mpc_net::Network>(
 /// # Errors
 ///
 /// Returns an error if any underlying computation/network round fails.
-pub fn shamir_trace<N: mpc_net::Network>(
+pub(crate) fn shamir_trace<N: mpc_net::Network>(
     n: usize,
     inputs: &[ShamirPrimeFieldShare<Fr>],
     net: &N,
@@ -62,19 +62,15 @@ pub fn shamir_trace<N: mpc_net::Network>(
     if decomposed == 0 {
         return Ok(Vec::new());
     }
-    let bits = bits::decompose(
-        inputs,
-        decomposed,
-        &mut pools.edabits,
-        &mut pools.dabits,
-        net,
-        state,
-    )?;
-    let zero = ShamirPrimeFieldShare::zero_share();
-    Ok(bits
-        .into_iter()
-        .flat_map(|site| site.into_iter().chain(std::iter::repeat(zero)).take(n))
-        .collect())
+    let bits = pools.decompose(inputs, decomposed, net, state)?;
+    if n == decomposed {
+        return Ok(bits);
+    }
+    let mut padded = vec![ShamirPrimeFieldShare::zero_share(); inputs.len() * n];
+    for (site, bits) in padded.chunks_mut(n).zip(bits.chunks(decomposed)) {
+        site[..decomposed].copy_from_slice(bits);
+    }
+    Ok(padded)
 }
 
 /// How many of the `n` output bits can be nonzero: the width of the field.
@@ -139,16 +135,17 @@ mod tests {
 
     #[test]
     fn shamir_agrees_with_plain_across_two_sites() {
-        use crate::gadgets::test_support::{SHAMIR_SHARINGS, run_shamir};
+        use crate::gadgets::test_support::{self, SHAMIR_SHARINGS};
 
         // 12 bits, fewer than the value has when it is large, and 300, more than the field has.
         let values = [Fr::from(0b101_1010u64), -Fr::one()];
         for n in [12, 254, 300] {
             let expected: Vec<Fr> = values.iter().flat_map(|&x| plain_trace(x, n)).collect();
             for sharing in SHAMIR_SHARINGS {
-                let got = run_shamir(sharing, &values, |net, state, pools, shares| {
-                    shamir_trace(n, shares, net, state, pools)
-                });
+                let got =
+                    test_support::run_shamir(sharing, &values, |net, state, pools, shares| {
+                        shamir_trace(n, shares, net, state, pools)
+                    });
                 assert_eq!(got, expected, "n={n} sharing={sharing:?}");
             }
         }
@@ -158,7 +155,7 @@ mod tests {
     /// edaBits and daBits are prepared.
     #[test]
     fn shamir_cost_is_independent_of_site_count() {
-        use crate::gadgets::test_support::{Draw, SHAMIR_SHARINGS, prepare, run_shamir_counted};
+        use crate::gadgets::test_support::{self, Draw, SHAMIR_SHARINGS};
 
         let n = 12;
         let counted = |sharing: (usize, usize), sites: u64| {
@@ -168,11 +165,12 @@ mod tests {
                 dabits: values.len() * n,
                 online_pairs: 0,
             };
-            let (_, rounds) = run_shamir_counted(sharing, &values, |net, state, pools, shares| {
-                prepare(draw, net, state, pools)?;
-                net.reset();
-                shamir_trace(n, shares, net, state, pools)
-            });
+            let (_, rounds) =
+                test_support::run_shamir_counted(sharing, &values, |net, state, pools, shares| {
+                    test_support::prepare(draw, net, state, pools)?;
+                    net.reset();
+                    shamir_trace(n, shares, net, state, pools)
+                });
             rounds
         };
         for sharing in SHAMIR_SHARINGS {

@@ -7,14 +7,34 @@ pub(crate) mod num2bits;
 pub mod poseidon2;
 mod poseidon2_constants;
 
+use ark_bn254::Fr;
+use mpc_core::protocols::shamir::{ShamirPrimeFieldShare, ShamirState, bits};
+
 /// The preprocessed bit material the Shamir gadgets draw on: an edaBit per decomposed value and a
 /// daBit per bit moved between GF(2^8) and the field.
 #[derive(Default)]
-pub struct BitPools {
+pub(crate) struct BitPools {
     /// edaBits, which mask one decomposition each.
-    pub edabits: mpc_core::protocols::shamir::bits::EdaBits<ark_bn254::Fr>,
+    pub(crate) edabits: bits::EdaBits<Fr>,
     /// daBits, which convert one bit each.
-    pub dabits: mpc_core::protocols::shamir::bits::DaBits<ark_bn254::Fr>,
+    pub(crate) dabits: bits::DaBits<Fr>,
+}
+
+impl BitPools {
+    /// The `num_bits` low bits of every value, least significant first, one value after the
+    /// other: `bits::decompose` without a `Vec` per value.
+    fn decompose<N: mpc_net::Network>(
+        &mut self,
+        values: &[ShamirPrimeFieldShare<Fr>],
+        num_bits: usize,
+        net: &N,
+        state: &mut ShamirState<Fr>,
+    ) -> eyre::Result<Vec<ShamirPrimeFieldShare<Fr>>> {
+        let selection = bits::decompose_binary(values, num_bits, &mut self.edabits, net, state)?;
+        let (masks, dabits) = self.dabits.take(selection.len(), net, state)?;
+        let opened = selection.open_masked(&masks, net, state.dealing())?;
+        Ok(bits::unmask(&opened, &dabits))
+    }
 }
 
 /// Batched arithmetic-to-binary conversion using the strategy selected on
@@ -225,10 +245,11 @@ pub(crate) mod test_support {
                     .map(|(net, own_shares)| {
                         let f = &f;
                         scope.spawn(move || {
-                            let mut state: ShamirState<Fr> =
-                                ShamirPreprocessing::new(parties, threshold, 0, &net)
-                                    .expect("preprocessing over a fresh LocalNetwork does not fail")
-                                    .into();
+                            let preprocessing = ShamirPreprocessing::new(
+                                parties, threshold, 0, &net,
+                            )
+                            .expect("preprocessing over a fresh LocalNetwork does not fail");
+                            let mut state = ShamirState::from(preprocessing);
                             let mut pools = BitPools::default();
                             let witness = f(&net, &mut state, &mut pools, own_shares)
                                 .expect("the test closure must succeed on well-formed shares");

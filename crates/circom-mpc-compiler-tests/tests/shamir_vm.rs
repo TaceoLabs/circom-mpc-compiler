@@ -10,7 +10,7 @@ use circom_mpc_vm::{
     GadgetPrecomputation, InputValue, Program, Vm, counting_net::CountingNet,
     gadgets::poseidon2::ShamirPoseidon2Service,
 };
-use mpc_core::protocols::shamir::{ShamirPreprocessing, ShamirPrimeFieldShare, ShamirState};
+use mpc_core::protocols::shamir::{ShamirPrimeFieldShare, ShamirState};
 use mpc_net::local::LocalNetwork;
 
 mod common;
@@ -170,10 +170,7 @@ fn run_precomputed(
             .map(|(net, my_shares)| {
                 let precompute = &precompute;
                 scope.spawn(move || {
-                    let mut state: ShamirState<Fr> =
-                        ShamirPreprocessing::new(sharing.0, sharing.1, 0, &net)
-                            .unwrap()
-                            .into();
+                    let mut state = shamir_fixtures::fresh_state(&net, sharing).unwrap();
                     net.reset();
                     let precomputation = precompute(my_shares, &net, &mut state);
                     let precompute_rounds = net.rounds();
@@ -354,10 +351,7 @@ fn execution_error_costs_no_communication() {
                 .map(|net| {
                     let program = &program;
                     scope.spawn(move || {
-                        let mut state: ShamirState<Fr> =
-                            ShamirPreprocessing::new(sharing.0, sharing.1, 0, &net)
-                                .unwrap()
-                                .into();
+                        let mut state = shamir_fixtures::fresh_state(&net, sharing).unwrap();
                         let vm = Vm::shamir(program, &net, &mut state).unwrap();
                         net.reset();
                         let no_inputs: Vec<InputValue<ShamirPrimeFieldShare<Fr>>> = Vec::new();

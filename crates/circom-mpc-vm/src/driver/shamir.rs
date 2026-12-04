@@ -24,12 +24,12 @@ use crate::gadgets::{self, BitPools, poseidon2};
 
 /// One freshly prepared Shamir VM execution. The network connection and [`ShamirState`] are
 /// borrowed so callers can reuse those long-lived resources, but this driver and its pools are
-/// deliberately one-shot: construct a new [`Self::new`] for every [`crate::Vm::shamir`].
+/// deliberately one-shot: [`crate::Vm::shamir`] constructs a fresh one for every run.
 pub struct ShamirDriver<'a, N: Network> {
     /// The network connection to the other parties.
-    pub net: &'a N,
+    net: &'a N,
     /// This party's Shamir protocol state.
-    pub state: &'a mut ShamirState<Fr>,
+    state: &'a mut ShamirState<Fr>,
     pools: BitPools,
     poseidon2: poseidon2::ShamirPoseidon2Preprocessing,
 }
@@ -61,16 +61,6 @@ impl<'a, N: Network> ShamirDriver<'a, N> {
         })
     }
 
-    /// The parties whose digest differs from `digest`, given every party's digest by id.
-    fn disagreeing(digests: &[[u8; 32]], digest: [u8; 32]) -> Vec<usize> {
-        digests
-            .iter()
-            .enumerate()
-            .filter(|(_, peer)| **peer != digest)
-            .map(|(party, _)| party)
-            .collect()
-    }
-
     /// Verifies that the bit pools were used up exactly: no value took bits that were not
     /// prepared, and none were left over.
     fn ensure_pools_exact(&self) -> eyre::Result<()> {
@@ -89,6 +79,16 @@ impl<'a, N: Network> ShamirDriver<'a, N> {
         );
         Ok(())
     }
+}
+
+/// The parties whose digest differs from `digest`, given every party's digest by id.
+fn disagreeing_parties(digests: &[[u8; 32]], digest: [u8; 32]) -> Vec<usize> {
+    digests
+        .iter()
+        .enumerate()
+        .filter(|(_, peer)| **peer != digest)
+        .map(|(party, _)| party)
+        .collect()
 }
 
 impl<N: Network> VmDriver for ShamirDriver<'_, N> {
@@ -110,7 +110,7 @@ impl<N: Network> VmDriver for ShamirDriver<'_, N> {
     /// theirs. Every party that sees a mismatch aborts, so a single disagreeing party stops all.
     fn check_agreement(&mut self, digest: [u8; 32]) -> eyre::Result<()> {
         let digests = self.net.broadcast(self.state.num_parties, digest)?;
-        let disagreeing = Self::disagreeing(&digests, digest);
+        let disagreeing = disagreeing_parties(&digests, digest);
         eyre::ensure!(
             disagreeing.is_empty(),
             "consistency check failed: party {} disagrees with {:?} on the program or the public \
@@ -203,17 +203,12 @@ impl<N: Network> VmDriver for ShamirDriver<'_, N> {
 mod tests {
     use mpc_net::local::LocalNetwork;
 
-    use super::{
-        fixtures::{Step, batch, program},
-        *,
-    };
-    use crate::gadgets::test_support::{SHAMIR_SHARINGS, run_shamir_networked};
-
-    type Driver<'a> = ShamirDriver<'a, LocalNetwork>;
+    use super::{fixtures::Step, *};
+    use crate::gadgets::test_support::{self, SHAMIR_SHARINGS};
 
     /// A program that draws nothing, so a driver for it starts with empty pools and no reservation.
     fn drawing_nothing() -> Program {
-        program(Vec::new(), &[], &[])
+        fixtures::program(Vec::new(), &[], &[])
     }
 
     /// Runs `f` on every party with a fresh driver for [`drawing_nothing`]. `f` must check its own
@@ -224,7 +219,7 @@ mod tests {
     ) {
         let program = drawing_nothing();
         for (parties, threshold) in SHAMIR_SHARINGS {
-            run_shamir_networked(
+            test_support::run_shamir_networked(
                 LocalNetwork::new(parties),
                 threshold,
                 values,
@@ -309,8 +304,8 @@ mod tests {
 
     #[test]
     fn new_prepares_what_the_program_draws() {
-        let program = program(
-            vec![batch(
+        let program = fixtures::program(
+            vec![fixtures::batch(
                 circom_mpc_program::BatchKind::Gadget(circom_mpc_program::GadgetKind::IsZero),
                 2,
                 circom_mpc_program::Bank::Shared,
@@ -319,7 +314,7 @@ mod tests {
             &[Step::Gadget(0), Step::Round(0)],
         );
         for (parties, threshold) in SHAMIR_SHARINGS {
-            run_shamir_networked(
+            test_support::run_shamir_networked(
                 LocalNetwork::new(parties),
                 threshold,
                 &[],
@@ -339,7 +334,7 @@ mod tests {
     #[test]
     fn disagreeing_names_the_parties_whose_digest_differs() {
         let (a, b) = ([1u8; 32], [2u8; 32]);
-        assert_eq!(Driver::disagreeing(&[a, a, a], a), Vec::<usize>::new());
-        assert_eq!(Driver::disagreeing(&[a, b, a, b], a), vec![1, 3]);
+        assert_eq!(disagreeing_parties(&[a, a, a], a), Vec::<usize>::new());
+        assert_eq!(disagreeing_parties(&[a, b, a, b], a), vec![1, 3]);
     }
 }
