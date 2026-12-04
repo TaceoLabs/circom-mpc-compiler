@@ -203,8 +203,10 @@ impl<N: Network> VmDriver for ShamirDriver<'_, N> {
 mod tests {
     use mpc_net::local::LocalNetwork;
 
-    use super::fixtures::{Step, batch, program};
-    use super::*;
+    use super::{
+        fixtures::{Step, batch, program},
+        *,
+    };
     use crate::gadgets::test_support::{SHAMIR_SHARINGS, run_shamir_networked};
 
     type Driver<'a> = ShamirDriver<'a, LocalNetwork>;

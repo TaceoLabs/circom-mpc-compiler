@@ -4,7 +4,6 @@
 
 use ark_bn254::Fr;
 use ark_ff::{Field, One, Zero};
-
 use mpc_core::protocols::shamir::{ShamirPrimeFieldShare, ShamirState};
 
 use crate::driver::IsZeroRevealTrace;
@@ -325,8 +324,9 @@ mod tests {
 
     #[test]
     fn shamir_masked_reveal_matches_plain_semantics() {
-        use crate::gadgets::test_support::{SHAMIR_SHARINGS, run_shamir_networked};
         use mpc_net::{Network as _, local::LocalNetwork};
+
+        use crate::gadgets::test_support::{SHAMIR_SHARINGS, run_shamir_networked};
 
         let values = [Fr::zero(), Fr::from(7u64), Fr::zero()];
         for (parties, threshold) in SHAMIR_SHARINGS {

@@ -177,8 +177,10 @@ impl ShamirBudget {
 mod tests {
     use circom_mpc_program::{Bank, BatchKind, GadgetKind, Poseidon2Width};
 
-    use super::super::fixtures::{Step, batch, program};
-    use super::*;
+    use super::{
+        super::fixtures::{Step, batch, program},
+        *,
+    };
 
     const NUM2BITS_12: BatchKind = BatchKind::Gadget(GadgetKind::Num2Bits { n: 12 });
     const IS_ZERO: BatchKind = BatchKind::Gadget(GadgetKind::IsZero);
