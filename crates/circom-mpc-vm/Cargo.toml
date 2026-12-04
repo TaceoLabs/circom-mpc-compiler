@@ -1,6 +1,6 @@
 [package]
 name = "taceo-circom-mpc-vm"
-version = "0.1.0"
+version = "0.1.1"
 description = "Bytecode VM, plain and rep3 MPC drivers for circom witness extension"
 edition.workspace = true
 rust-version.workspace = true

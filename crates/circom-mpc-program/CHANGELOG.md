@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.1.1](https://github.com/TaceoLabs/circom-mpc-compiler/compare/taceo-circom-mpc-program-v0.1.0...taceo-circom-mpc-program-v0.1.1)
+
+### ⛰️ Features
+
+
+- *(vm)* Check that all parties agree on program and public inputs - ([2b4cf85](https://github.com/TaceoLabs/circom-mpc-compiler/commit/2b4cf85832b38b526cf21170dd71681bd0286edd))
+
+### 🐛 Bug Fixes
+
+
+- *(program)* Reject overlapping input signals instead of panicking - ([1d534b5](https://github.com/TaceoLabs/circom-mpc-compiler/commit/1d534b5b81d73d57be25996d589fe6fca59306e4))
+
+### 🚜 Refactor
+
+
+- *(vm)* Apply style and performance review to the Shamir backend - ([330b2ad](https://github.com/TaceoLabs/circom-mpc-compiler/commit/330b2ad4718adc912cada58e1a8b354b4d040774))
+
+### 📚 Documentation
+
+
+- Removed references to security audit numbering - ([9628120](https://github.com/TaceoLabs/circom-mpc-compiler/commit/9628120094dcedbec86952736e37c1dcb8b79fb7))
+
+### 🌀 Other
+
+
+- *(deps)* Bump co-snarks to ea19700 and drop unused deps - ([0f90e5b](https://github.com/TaceoLabs/circom-mpc-compiler/commit/0f90e5ba2db4a0381e8a79f18be07559a5dabffe))
+
+
 ## [0.1.0]
 
 ### ⛰️ Features
