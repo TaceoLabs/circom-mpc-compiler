@@ -8,6 +8,8 @@
 //! generates randomness. [`VmDriver::finish`] checks that the count was exact.
 
 mod budget;
+#[cfg(test)]
+mod fixtures;
 
 use ark_bn254::Fr;
 use circom_mpc_program::Program;
@@ -194,5 +196,148 @@ impl<N: Network> VmDriver for ShamirDriver<'_, N> {
 
     fn alias_check_traces(&mut self, inputs: &[Self::Share]) -> eyre::Result<Vec<Self::Share>> {
         gadgets::aliascheck::shamir_trace(inputs, self.net, self.state, &mut self.pools)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mpc_net::local::LocalNetwork;
+
+    use super::fixtures::{Step, batch, program};
+    use super::*;
+    use crate::gadgets::test_support::{SHAMIR_SHARINGS, run_shamir_networked};
+
+    type Driver<'a> = ShamirDriver<'a, LocalNetwork>;
+
+    /// A program that draws nothing, so a driver for it starts with empty pools and no reservation.
+    fn drawing_nothing() -> Program {
+        program(Vec::new(), &[], &[])
+    }
+
+    /// Runs `f` on every party with a fresh driver for [`drawing_nothing`]. `f` must check its own
+    /// result: a failing assertion panics the party thread and fails the test.
+    fn on_every_party(
+        values: &[Fr],
+        f: impl Fn(&LocalNetwork, ShamirDriver<'_, LocalNetwork>, &[ShamirPrimeFieldShare<Fr>]) + Sync,
+    ) {
+        let program = drawing_nothing();
+        for (parties, threshold) in SHAMIR_SHARINGS {
+            run_shamir_networked(
+                LocalNetwork::new(parties),
+                threshold,
+                values,
+                |net, state, _pools, shares| {
+                    let driver = ShamirDriver::new(net, state, &program)?;
+                    f(net, driver, shares);
+                    Ok(shares.to_vec())
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn finish_accepts_a_run_that_drew_exactly_what_was_prepared() {
+        on_every_party(&[], |_, mut driver, _| {
+            driver.finish().expect("an exactly prepared run finishes");
+        });
+    }
+
+    #[test]
+    fn finish_rejects_bits_generated_online() {
+        on_every_party(&[Fr::from(5u64)], |net, mut driver, shares| {
+            gadgets::num2bits::shamir_trace(12, shares, net, driver.state, &mut driver.pools)
+                .expect("decomposing with empty pools falls back to online bits");
+            let error = driver
+                .finish()
+                .expect_err("the pools were drawn from online")
+                .to_string();
+            assert!(error.contains("Shamir budget too small"), "{error}");
+        });
+    }
+
+    #[test]
+    fn finish_rejects_bits_that_were_never_used() {
+        on_every_party(&[], |net, mut driver, _| {
+            driver
+                .pools
+                .edabits
+                .prepare(1, net, driver.state)
+                .expect("preparing one edaBit succeeds");
+            let error = driver
+                .finish()
+                .expect_err("an edaBit was left over")
+                .to_string();
+            assert!(error.contains("Shamir budget too large"), "{error}");
+        });
+    }
+
+    #[test]
+    fn finish_rejects_reserved_pairs_that_were_never_consumed() {
+        on_every_party(&[], |net, mut driver, _| {
+            driver
+                .state
+                .reserve(net, 3)
+                .expect("reserving three pairs succeeds");
+            let error = driver
+                .finish()
+                .expect_err("three reserved pairs were left over")
+                .to_string();
+            assert!(error.contains("Shamir budget mismatch"), "{error}");
+        });
+    }
+
+    #[test]
+    fn finish_rejects_poseidon2_masks_that_were_never_used() {
+        on_every_party(&[], |net, mut driver, _| {
+            let pairs =
+                poseidon2::preprocessing_pairs(2).expect("two masks need a small number of pairs");
+            driver
+                .state
+                .reserve(net, pairs)
+                .expect("reserving the mask pairs succeeds");
+            driver.poseidon2 = poseidon2::preprocess_shamir(2, net, driver.state)
+                .expect("preparing two masks succeeds");
+            let error = driver
+                .finish()
+                .expect_err("two masks were left over")
+                .to_string();
+            assert!(error.contains("mask pool consumption mismatch"), "{error}");
+        });
+    }
+
+    #[test]
+    fn new_prepares_what_the_program_draws() {
+        let program = program(
+            vec![batch(
+                circom_mpc_program::BatchKind::Gadget(circom_mpc_program::GadgetKind::IsZero),
+                2,
+                circom_mpc_program::Bank::Shared,
+            )],
+            &[3],
+            &[Step::Gadget(0), Step::Round(0)],
+        );
+        for (parties, threshold) in SHAMIR_SHARINGS {
+            run_shamir_networked(
+                LocalNetwork::new(parties),
+                threshold,
+                &[],
+                |net, state, _pools, _shares| {
+                    let driver = ShamirDriver::new(net, state, &program)?;
+                    // Two IsZero sites: an edaBit and a daBit each. Online pairs are the two of
+                    // each site and the three operands of the round; the daBits take `t` each.
+                    assert_eq!(driver.pools.edabits.len(), 2);
+                    assert_eq!(driver.pools.dabits.len(), 2);
+                    assert_eq!(driver.state.reserved(), 2 * 2 + 3 + 2 * threshold);
+                    Ok(Vec::new())
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn disagreeing_names_the_parties_whose_digest_differs() {
+        let (a, b) = ([1u8; 32], [2u8; 32]);
+        assert_eq!(Driver::disagreeing(&[a, a, a], a), Vec::<usize>::new());
+        assert_eq!(Driver::disagreeing(&[a, b, a, b], a), vec![1, 3]);
     }
 }

@@ -247,6 +247,56 @@ pub(crate) mod test_support {
         (combined, networks)
     }
 
+    /// What a gadget run draws, in the units `ShamirDriver::new` prepares them in.
+    #[derive(Clone, Copy)]
+    pub(crate) struct Draw {
+        pub(crate) edabits: usize,
+        pub(crate) dabits: usize,
+        /// Pairs the gadget consumes online, on top of the ones its daBits consume.
+        pub(crate) online_pairs: usize,
+    }
+
+    /// Prepares `draw` the way `ShamirDriver::new` does: one reservation of pairs, then the
+    /// edaBits and the daBits. Gadget round counts are only meaningful once this is done, since a
+    /// short pool would generate its randomness online.
+    pub(crate) fn prepare<N: Network>(
+        draw: Draw,
+        net: &N,
+        state: &mut ShamirState<Fr>,
+        pools: &mut BitPools,
+    ) -> eyre::Result<()> {
+        let dabit_pairs = draw
+            .dabits
+            .checked_mul(state.threshold)
+            .ok_or_else(|| eyre::eyre!("daBit pairs overflow"))?;
+        state.reserve(net, draw.online_pairs + dabit_pairs)?;
+        pools.edabits.prepare(draw.edabits, net, state)?;
+        pools.dabits.prepare(draw.dabits, net, state)?;
+        Ok(())
+    }
+
+    /// [`run_shamir_networked`] over [`CountingNet`]s, returning every party's rounds. The counter
+    /// is not reset for `f`: it calls [`prepare`], then `net.reset()`, so the count reflects the
+    /// gadget alone.
+    pub(crate) fn run_shamir_counted(
+        (parties, threshold): (usize, usize),
+        values: &[Fr],
+        f: impl Fn(
+            &CountingNet<LocalNetwork>,
+            &mut ShamirState<Fr>,
+            &mut BitPools,
+            &[ShamirPrimeFieldShare<Fr>],
+        ) -> eyre::Result<Vec<ShamirPrimeFieldShare<Fr>>>
+        + Sync,
+    ) -> (Vec<Fr>, Vec<usize>) {
+        let networks = LocalNetwork::new(parties)
+            .into_iter()
+            .map(CountingNet::new)
+            .collect();
+        let (result, networks) = run_shamir_networked(networks, threshold, values, f);
+        (result, networks.iter().map(CountingNet::rounds).collect())
+    }
+
     /// [`run_shamir_networked`] over a plain `LocalNetwork` of `parties` parties.
     pub(crate) fn run_shamir(
         (parties, threshold): (usize, usize),

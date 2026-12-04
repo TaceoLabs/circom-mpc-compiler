@@ -269,3 +269,149 @@ fn precomputed_poseidon2_promotes_a_public_input_to_a_trivial_share() {
         assert_eq!(witness, expected, "sharing {sharing:?}");
     }
 }
+
+/// Preparation is not free under Shamir, unlike rep3: the driver reserves correlated randomness
+/// before the run. Measured against `mpc-core`, that costs no round at (3, 1) and one at (5, 2),
+/// the same for every party and for programs with or without gadgets.
+fn preparation_rounds(sharing: (usize, usize)) -> usize {
+    match sharing {
+        (3, 1) => 0,
+        (5, 2) => 1,
+        other => panic!("no measured preparation cost for sharing {other:?}"),
+    }
+}
+
+/// One shared multiplication round plus `Vm::run`'s closing witness-split open. Degree reduction
+/// is asymmetric (the king receives first), so a party can finish a round earlier than the king:
+/// the critical path is the maximum, and no party exceeds it.
+#[test]
+fn run_costs_the_expected_rounds_on_the_critical_path() {
+    let program = compiled("wide_sum");
+    assert_eq!(program.statistics().gadget_batches, 0);
+    let values: Vec<Fr> = (1..=8).map(Fr::from).collect();
+    let expected = plain_witness(&program, &values);
+
+    for sharing in SHARINGS {
+        let (witness, rounds) = shamir_fixtures::run_witness_counted(&program, &values, sharing);
+        assert_eq!(witness, expected, "sharing {sharing:?}");
+        for party in &rounds {
+            assert_eq!(
+                party.preparation,
+                preparation_rounds(sharing),
+                "sharing {sharing:?}"
+            );
+            assert!(
+                (1..=2).contains(&party.online),
+                "sharing {sharing:?}: {party:?}"
+            );
+        }
+        let critical_path = rounds.iter().map(|party| party.online).max().unwrap();
+        assert_eq!(critical_path, 2, "sharing {sharing:?}");
+    }
+}
+
+/// The fused reveal itself costs one round; `Vm::run`'s own closing open of the public-witness
+/// prefix (here, the constant plus main's two revealed outputs) costs a second.
+#[test]
+fn fused_iszero_reveal_costs_two_online_rounds() {
+    let program = compiled("gadget_iszero_reveal_test");
+    let values = [Fr::from(0u64), Fr::from(7u64)];
+    for sharing in SHARINGS {
+        let (_, rounds) = shamir_fixtures::run_witness_counted(&program, &values, sharing);
+        for party in &rounds {
+            assert_eq!(party.online, 2, "sharing {sharing:?}");
+            assert_eq!(
+                party.preparation,
+                preparation_rounds(sharing),
+                "sharing {sharing:?}"
+            );
+        }
+    }
+}
+
+/// As above: one round for the three fused sites, one for `Vm::run`'s closing open.
+#[test]
+fn three_fused_isequal_reveal_sites_cost_two_online_rounds() {
+    let program = compiled("gadget_isequal_reveal_test");
+    let values = [Fr::from(4u64), Fr::from(10u64), Fr::from(4u64)];
+    for sharing in SHARINGS {
+        let (_, rounds) = shamir_fixtures::run_witness_counted(&program, &values, sharing);
+        for party in &rounds {
+            assert_eq!(party.online, 2, "sharing {sharing:?}");
+        }
+    }
+}
+
+/// An execution error (here, a wrong input count) must not touch the network during the run.
+#[test]
+fn execution_error_costs_no_communication() {
+    let program = compiled("wide_sum");
+    for sharing in SHARINGS {
+        let errors: Vec<(String, usize)> = std::thread::scope(|scope| {
+            LocalNetwork::new(sharing.0)
+                .into_iter()
+                .map(CountingNet::new)
+                .map(|net| {
+                    let program = &program;
+                    scope.spawn(move || {
+                        let mut state: ShamirState<Fr> =
+                            ShamirPreprocessing::new(sharing.0, sharing.1, 0, &net)
+                                .unwrap()
+                                .into();
+                        let vm = Vm::shamir(program, &net, &mut state).unwrap();
+                        net.reset();
+                        let no_inputs: Vec<InputValue<ShamirPrimeFieldShare<Fr>>> = Vec::new();
+                        let error = vm.run(&no_inputs).unwrap_err().to_string();
+                        (error, net.rounds())
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect()
+        });
+        for (error, rounds) in &errors {
+            assert_eq!(*rounds, 0, "sharing {sharing:?}: {error}");
+            assert!(!error.is_empty(), "sharing {sharing:?}");
+        }
+    }
+}
+
+/// A public gadget result feeding one of two same-round secret products used to make
+/// `wide_schedule` reorder the round's `MulLocal`s without its operand table, so the VM rejected
+/// the program on every run. It must run, and Shamir must agree with plain and with circom.
+#[test]
+fn reordered_round_operands_run_under_plain_and_shamir() {
+    use circom_mpc_compiler::OptLevel;
+
+    for opt_level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+        let mut cfg = config();
+        cfg.opt_level = opt_level;
+        let program =
+            circom_mpc_compiler::compile(circuit_path("wide_schedule_round_order"), &cfg).unwrap();
+        assert_eq!(program.statistics().multiplication_rounds, 1);
+        assert_eq!(program.statistics().multiplication_elements, 2);
+
+        // [p, a, b, c, d]; o = [(a + (p == 0)) * b, c * d]
+        for (values, expected) in [
+            ([0u64, 3, 5, 7, 11], [20u64, 77]),
+            ([9, 3, 5, 7, 11], [15, 77]),
+            ([0, 0, 2, 0, 4], [2, 0]),
+        ] {
+            let values = values.map(Fr::from);
+            let plain = plain_witness(&program, &values);
+            assert_eq!(
+                &plain[1..3],
+                &expected.map(Fr::from),
+                "{opt_level:?} {values:?}"
+            );
+            for sharing in SHARINGS {
+                assert_eq!(
+                    shamir_fixtures::run_witness(&program, &values, sharing),
+                    plain,
+                    "{opt_level:?} {values:?} sharing {sharing:?}"
+                );
+            }
+        }
+    }
+}

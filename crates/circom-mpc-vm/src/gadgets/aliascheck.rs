@@ -388,4 +388,41 @@ mod tests {
             assert_eq!(got, expected, "sharing={sharing:?}");
         }
     }
+
+    /// The rounds are those of one batched 127-way `mul_vec` and one decomposition, independent of
+    /// site count, once the edaBits, daBits and pairs are prepared.
+    #[test]
+    fn shamir_cost_is_independent_of_site_count() {
+        use crate::gadgets::test_support::{Draw, SHAMIR_SHARINGS, prepare, run_shamir_counted};
+
+        let counted = |sharing: (usize, usize), sites: u64| {
+            let mut input = Vec::new();
+            for i in 0..sites {
+                input.extend(super::num2bits::plain_trace(
+                    Fr::from(123_456_789u64 + i),
+                    254,
+                ));
+            }
+            let sites = usize::try_from(sites).expect("a small site count fits in usize");
+            let draw = Draw {
+                edabits: sites,
+                dabits: 135 * sites,
+                online_pairs: 127 * sites,
+            };
+            let (_, rounds) = run_shamir_counted(sharing, &input, |net, state, pools, shares| {
+                prepare(draw, net, state, pools)?;
+                net.reset();
+                shamir_trace(shares, net, state, pools)
+            });
+            rounds
+        };
+        for sharing in SHAMIR_SHARINGS {
+            let rounds_one = counted(sharing, 1);
+            assert!(
+                rounds_one.iter().all(|&rounds| rounds > 0),
+                "sharing={sharing:?}"
+            );
+            assert_eq!(rounds_one, counted(sharing, 2), "sharing={sharing:?}");
+        }
+    }
 }
