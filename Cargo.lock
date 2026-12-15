@@ -794,6 +794,7 @@ dependencies = [
 name = "circom-mpc-compiler-tests"
 version = "0.1.0"
 dependencies = [
+ "ark-bls12-381",
  "ark-bn254",
  "ark-ff 0.6.0",
  "eyre",
