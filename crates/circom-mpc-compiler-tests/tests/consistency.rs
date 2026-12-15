@@ -342,3 +342,66 @@ fn rep3_party_whose_program_draws_a_different_poseidon2_budget_aborts_every_part
         );
     }
 }
+
+/// The case the program digest's field binding exists for: one party compiled the circuit over
+/// BN254, the others over BLS12-381, and both programs draw the same Poseidon2 mask budget, so
+/// nothing but the digest tells them apart. Every party must abort with the consistency error
+/// before any preprocessing is exchanged, instead of one party rejecting the other field's
+/// elements while its peers block.
+#[test]
+fn rep3_parties_on_different_fields_abort_every_party() {
+    use circom_mpc_compiler_tests::fixtures::rep3::share_inputs;
+    use circom_mpc_vm::VmField;
+    use mpc_core::protocols::rep3::{Rep3State, conversion::A2BType};
+    use mpc_net::local::LocalNetwork;
+
+    fn compile<F: VmField>(circuit: &str) -> Program<F> {
+        let mut config = CompilerConfig::default();
+        config.link_library.push(libs_path());
+        circom_mpc_compiler::compile::<F>(circuit_path(circuit), &config).unwrap()
+    }
+
+    /// One party's checked run over `F`. The shares are this party's own sharing, which is never
+    /// used: the run must abort at the check.
+    fn run<F: VmField>(program: &Program<F>, party: usize, net: &LocalNetwork) -> eyre::Result<()> {
+        let values = [1u64, 2, 3].map(F::from);
+        let shares = share_inputs(program, &values);
+        let mut state = Rep3State::new(net, A2BType::default())?;
+        let vm = Vm::rep3(program, net, &mut state)?;
+        let mut next = 0;
+        let inputs = program.classify_inputs(&values, |_| {
+            next += 1;
+            shares[next - 1][party]
+        })?;
+        vm.run_checked(&inputs).map(drop)
+    }
+
+    let bn254 = compile::<ark_bn254::Fr>("gadget_poseidon2_test");
+    let bls12_381 = compile::<ark_bls12_381::Fr>("gadget_poseidon2_bls12_381_t3_test");
+    let results: Vec<_> = std::thread::scope(|scope| {
+        LocalNetwork::new(3)
+            .into_iter()
+            .enumerate()
+            .map(|(party, net)| {
+                let (bn254, bls12_381) = (&bn254, &bls12_381);
+                scope.spawn(move || {
+                    if party == 0 {
+                        run(bn254, party, &net)
+                    } else {
+                        run(bls12_381, party, &net)
+                    }
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect()
+    });
+    for (party, result) in results.into_iter().enumerate() {
+        let err = result.expect_err("every party must abort when any party disagrees");
+        assert!(
+            err.to_string().contains("consistency check failed"),
+            "party {party}: {err}"
+        );
+    }
+}

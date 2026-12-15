@@ -6,6 +6,10 @@ license = "GPL-3.0-only"
 publish = false
 
 [[test]]
+name = "bls12_381"
+required-features = ["local"]
+
+[[test]]
 name = "consistency"
 required-features = ["local"]
 
@@ -33,6 +37,7 @@ rand.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+ark-bls12-381.workspace = true
 circom-mpc-compiler = { package = "taceo-circom-mpc-compiler", path = "../circom-mpc-compiler", version = "0.1" }
 circom-types.workspace = true
 co-circom-types.workspace = true
