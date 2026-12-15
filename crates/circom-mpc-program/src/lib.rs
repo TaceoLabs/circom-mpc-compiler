@@ -23,6 +23,6 @@ pub use program::{
 };
 pub use serialize::ProgramReadLimits;
 
-/// The field used by [`Program`] and the compiler's convenience API when none is specified.
-/// TODO: Decide, do we want bn254 or bls12-381 as the default field?
-pub type DefaultField = ark_bn254::Fr;
+/// The field used by [`Program`] and the compiler's convenience API when none is specified:
+/// BLS12-381's scalar field.
+pub type DefaultField = ark_bls12_381::Fr;

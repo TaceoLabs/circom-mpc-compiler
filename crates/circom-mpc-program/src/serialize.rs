@@ -682,10 +682,19 @@ impl<F: CircomField> Program<F> {
             "not a circom-mpc-compiler program (bad magic)"
         );
         let version = r.read_u32::<LittleEndian>()?;
+        // Version 1 recorded no field, but was always BN254. The CLI now defaults to BLS12-381, so
+        // recompiling one without naming the curve would silently produce a program over another
+        // field than its proving key.
+        let hint = if version == 1 {
+            ": version 1 programs are BN254, so pass `--curve bn254` (CLI) or compile with \
+             `ark_bn254::Fr`"
+        } else {
+            ""
+        };
         eyre::ensure!(
             version == VERSION,
             "unsupported program format version {version} (expected {VERSION}) - recompile the \
-             circuit with this version of the compiler"
+             circuit with this version of the compiler over the same curve as its proving key{hint}"
         );
         let field = read_string(r, limits, "field name")?;
         eyre::ensure!(
@@ -788,17 +797,32 @@ mod tests {
         assert!(err.to_string().contains("bad magic"), "{err}");
     }
 
+    /// The error from reading a program header with the given format `version`.
+    fn read_error_for_version(version: u32) -> String {
+        let mut bytes = Vec::from(*super::MAGIC);
+        bytes.extend_from_slice(&version.to_le_bytes());
+        Program::<Fr>::read(&mut bytes.as_slice())
+            .expect_err("not a supported program format")
+            .to_string()
+    }
+
     #[test]
     fn read_rejects_unsupported_version() {
-        let mut bytes = Vec::from(*super::MAGIC);
-        bytes.extend_from_slice(&3u32.to_le_bytes());
-        let err = Program::<Fr>::read(&mut bytes.as_slice())
-            .expect_err("version 3 is not a supported program format");
+        let err = read_error_for_version(3);
         assert!(
-            err.to_string()
-                .contains("unsupported program format version 3"),
+            err.contains("unsupported program format version 3"),
             "{err}"
         );
-        assert!(err.to_string().contains("recompile the circuit"), "{err}");
+        assert!(err.contains("recompile the circuit"), "{err}");
+        assert!(!err.contains("--curve bn254"), "{err}");
+    }
+
+    /// Version 1 programs predate the field record and were all BN254; since the CLI now defaults
+    /// to BLS12-381, the error must say to recompile them as BN254.
+    #[test]
+    fn read_of_a_version_1_program_names_bn254() {
+        let err = read_error_for_version(1);
+        assert!(err.contains("version 1 programs are BN254"), "{err}");
+        assert!(err.contains("--curve bn254"), "{err}");
     }
 }
