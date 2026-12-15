@@ -51,7 +51,7 @@ circom-mpc-compile circuits/multiplier3.circom -l circuits/node_modules/ --opt 2
 | --- | --- |
 | `<CIRCUIT>` | Circom main file to compile. |
 | `-o, --output <FILE>` | Output path. Defaults to `<circuit stem>.cmpc` in the current directory. |
-| `--curve <bn254\|bls12-381>` | Curve whose scalar field the circuit is compiled over. Defaults to `bn254`. The program records its field and can only be run over that field. Use `@taceo/circom-lib`'s `Poseidon2` over `bn254` and its `Poseidon2Bls12381` over `bls12-381`; each asserts its field. |
+| `--curve <bn254\|bls12-381>` | Curve whose scalar field the circuit is compiled over. Defaults to `bls12-381`. The program records its field and can only be run over that field. Use `@taceo/circom-lib`'s `Poseidon2` over `bn254` and its `Poseidon2Bls12381` over `bls12-381`; each asserts its field. |
 | `--config <TOML>` | TOML file deserialized into `CompilerConfig` (`crates/circom-mpc-compiler/src/lib.rs`). Other flags override it. |
 | `-l, --link-library <DIR>` | Directory to resolve circom `include`s against. Repeatable. |
 | `--mpc-public-input <NAME>` | Input every MPC party holds in cleartext though it is not SNARK-public. Must name an input of the main component. Repeatable. |

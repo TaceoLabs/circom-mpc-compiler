@@ -44,7 +44,7 @@ struct Cli {
     #[arg(short, long)]
     output: Option<PathBuf>,
     /// The curve whose scalar field the circuit is compiled over.
-    #[arg(long, value_enum, default_value_t = Curve::Bn254)]
+    #[arg(long, value_enum, default_value_t = Curve::Bls12381)]
     curve: Curve,
     /// TOML file deserialized into `CompilerConfig`. CLI flags below are applied on top of it.
     #[arg(long)]
@@ -185,4 +185,33 @@ fn compile_and_write<F: CircomField>(
     tracing::info!("wrote:    {}", out.display());
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser as _;
+
+    use super::{Cli, Curve};
+
+    #[test]
+    fn curve_defaults_to_bls12_381() {
+        let cli = Cli::try_parse_from(["circom-mpc-compile", "circuit.circom"])
+            .expect("a circuit path is the only required argument");
+        assert!(
+            matches!(cli.curve, Curve::Bls12381),
+            "without --curve the circuit is compiled over BLS12-381, got {:?}",
+            cli.curve
+        );
+    }
+
+    #[test]
+    fn curve_flag_selects_bn254() {
+        let cli = Cli::try_parse_from(["circom-mpc-compile", "circuit.circom", "--curve", "bn254"])
+            .expect("bn254 is a valid curve");
+        assert!(
+            matches!(cli.curve, Curve::Bn254),
+            "--curve bn254 compiles over BN254, got {:?}",
+            cli.curve
+        );
+    }
 }
