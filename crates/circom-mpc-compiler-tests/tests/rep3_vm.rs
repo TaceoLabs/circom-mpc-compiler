@@ -26,9 +26,9 @@ fn config() -> CompilerConfig {
 /// with the three parties' secret-shared remainders - the full flat witness, in original witness
 /// order, for comparison against a plain-driver oracle.
 fn combine_witness(
-    w0: circom_mpc_vm::Witness<Rep3PrimeFieldShare<Fr>>,
-    w1: circom_mpc_vm::Witness<Rep3PrimeFieldShare<Fr>>,
-    w2: circom_mpc_vm::Witness<Rep3PrimeFieldShare<Fr>>,
+    w0: circom_mpc_vm::Witness<Fr, Rep3PrimeFieldShare<Fr>>,
+    w1: circom_mpc_vm::Witness<Fr, Rep3PrimeFieldShare<Fr>>,
+    w2: circom_mpc_vm::Witness<Fr, Rep3PrimeFieldShare<Fr>>,
 ) -> Vec<Fr> {
     let mut full = w0.public_inputs;
     full.extend(combine_field_elements(
@@ -45,7 +45,7 @@ fn combine_witness(
 #[test]
 fn staged_gadget_matches_the_plain_driver_under_rep3() {
     let program =
-        circom_mpc_compiler::compile(circuit_path("gadget_staged_test"), &config()).unwrap();
+        circom_mpc_compiler::compile::<Fr>(circuit_path("gadget_staged_test"), &config()).unwrap();
     assert_eq!(
         program.statistics().gadget_batches,
         2,
@@ -68,7 +68,8 @@ fn staged_gadget_matches_the_plain_driver_under_rep3() {
 #[test]
 fn fused_iszero_reveal_matches_plain_for_zero_and_nonzero() {
     let program =
-        circom_mpc_compiler::compile(circuit_path("gadget_iszero_reveal_test"), &config()).unwrap();
+        circom_mpc_compiler::compile::<Fr>(circuit_path("gadget_iszero_reveal_test"), &config())
+            .unwrap();
     assert_eq!(program.statistics().gadget_batches, 1);
     assert_eq!(program.statistics().fused_is_zero_reveal_batches, 1);
     assert_eq!(program.statistics().gadget_sites, 2);
@@ -84,7 +85,7 @@ fn fused_iszero_reveal_matches_plain_for_zero_and_nonzero() {
 #[test]
 fn fused_isequal_reveal_matches_plain_for_shared_and_mixed_operands() {
     let program =
-        circom_mpc_compiler::compile(circuit_path("gadget_isequal_reveal_test"), &config())
+        circom_mpc_compiler::compile::<Fr>(circuit_path("gadget_isequal_reveal_test"), &config())
             .unwrap();
     assert_eq!(program.statistics().gadget_batches, 1);
     assert_eq!(program.statistics().fused_is_zero_reveal_batches, 1);
@@ -125,7 +126,8 @@ fn fused_iszero_reveal_costs_two_online_rounds() {
     use circom_mpc_compiler_tests::fixtures::rep3::run_witness_counted;
 
     let program =
-        circom_mpc_compiler::compile(circuit_path("gadget_iszero_reveal_test"), &config()).unwrap();
+        circom_mpc_compiler::compile::<Fr>(circuit_path("gadget_iszero_reveal_test"), &config())
+            .unwrap();
     let (_, _, online) = run_witness_counted(&program, &[Fr::from(0u64), Fr::from(7u64)]);
     assert_eq!(online, [2, 2, 2]);
 }
@@ -136,7 +138,7 @@ fn three_fused_isequal_reveal_sites_cost_two_online_rounds() {
     use circom_mpc_compiler_tests::fixtures::rep3::run_witness_counted;
 
     let program =
-        circom_mpc_compiler::compile(circuit_path("gadget_isequal_reveal_test"), &config())
+        circom_mpc_compiler::compile::<Fr>(circuit_path("gadget_isequal_reveal_test"), &config())
             .unwrap();
     let values = [Fr::from(4u64), Fr::from(10u64), Fr::from(4u64)];
     let (_, _, online) = run_witness_counted(&program, &values);
@@ -145,7 +147,7 @@ fn three_fused_isequal_reveal_sites_cost_two_online_rounds() {
 
 #[test]
 fn wide_round_vector_products_match_the_plain_driver() {
-    let program = circom_mpc_compiler::compile(circuit_path("wide_sum"), &config()).unwrap();
+    let program = circom_mpc_compiler::compile::<Fr>(circuit_path("wide_sum"), &config()).unwrap();
     assert_eq!(program.statistics().multiplication_rounds, 1);
     assert_eq!(program.statistics().multiplication_elements, 4);
     let values: Vec<Fr> = (1..=8).map(Fr::from).collect();
@@ -162,7 +164,8 @@ fn all_public_gadget_uses_the_plain_path_under_rep3() {
 
     let mut cfg = config();
     cfg.opt_level = OptLevel::O2;
-    let program = circom_mpc_compiler::compile(circuit_path("gadget_public_test"), &cfg).unwrap();
+    let program =
+        circom_mpc_compiler::compile::<Fr>(circuit_path("gadget_public_test"), &cfg).unwrap();
     let values = [Fr::from(0u64), Fr::from(9u64)];
     let plain = {
         let inputs = program.classify_inputs(&values, |v| v);
@@ -179,7 +182,7 @@ fn all_public_gadget_uses_the_plain_path_under_rep3() {
 fn preparation_is_free_and_run_costs_the_expected_rounds() {
     use circom_mpc_vm::counting_net::CountingNet;
 
-    let program = circom_mpc_compiler::compile(circuit_path("wide_sum"), &config()).unwrap();
+    let program = circom_mpc_compiler::compile::<Fr>(circuit_path("wide_sum"), &config()).unwrap();
     assert_eq!(program.statistics().gadget_batches, 0);
     let values: Vec<Fr> = (1..=8).map(Fr::from).collect();
     let shares = share_inputs(&program, &values);
@@ -189,7 +192,7 @@ fn preparation_is_free_and_run_costs_the_expected_rounds() {
         .collect();
 
     struct PartyRun {
-        witness: circom_mpc_vm::Witness<Rep3PrimeFieldShare<Fr>>,
+        witness: circom_mpc_vm::Witness<Fr, Rep3PrimeFieldShare<Fr>>,
         preparation_rounds: usize,
         online_rounds: usize,
     }
@@ -256,7 +259,7 @@ fn preparation_is_free_and_run_costs_the_expected_rounds() {
 fn execution_error_costs_no_communication() {
     use circom_mpc_vm::counting_net::CountingNet;
 
-    let program = circom_mpc_compiler::compile(circuit_path("wide_sum"), &config()).unwrap();
+    let program = circom_mpc_compiler::compile::<Fr>(circuit_path("wide_sum"), &config()).unwrap();
     assert_eq!(program.statistics().gadget_batches, 0);
     let networks: Vec<_> = LocalNetwork::new(3)
         .into_iter()
@@ -279,7 +282,7 @@ fn execution_error_costs_no_communication() {
                     let vm = Vm::rep3(program, &net, &mut state).unwrap();
 
                     let before_error = net.rounds();
-                    let no_inputs: Vec<circom_mpc_vm::InputValue<Rep3PrimeFieldShare<Fr>>> =
+                    let no_inputs: Vec<circom_mpc_vm::InputValue<Fr, Rep3PrimeFieldShare<Fr>>> =
                         Vec::new();
                     let execution_error = vm.run(&no_inputs).unwrap_err().to_string();
                     let error_rounds = net.rounds() - before_error;
@@ -318,7 +321,7 @@ struct PrecomputedParty {
 /// exist as circuit inputs - then `Vm::run` consumes it. Returns the reconstructed witness and
 /// every party's [`PrecomputedParty`].
 fn run_precomputed(
-    program: &circom_mpc_program::Program,
+    program: &circom_mpc_program::Program<Fr>,
     values: &[Fr],
     precompute: impl Fn(
         &[Rep3PrimeFieldShare<Fr>],
@@ -375,7 +378,7 @@ fn run_precomputed(
 /// `circuit`'s full witness for `values` under `PlainDriver` - the reference a precomputed rep3
 /// run must reconstruct.
 fn plain_witness(circuit: &str, values: &[Fr]) -> Vec<Fr> {
-    let program = circom_mpc_compiler::compile(circuit_path(circuit), &config()).unwrap();
+    let program = circom_mpc_compiler::compile::<Fr>(circuit_path(circuit), &config()).unwrap();
     let inputs = program.classify_inputs(values, |v| v);
     Vm::plain(&program).run(&inputs).unwrap().into_full()
 }
@@ -392,9 +395,11 @@ fn plain_witness(circuit: &str, values: &[Fr]) -> Vec<Fr> {
 fn precomputing_poseidon2_removes_its_rounds_from_the_proof_run() {
     use circom_mpc_vm::{GadgetPrecomputation, InputValue, gadgets::poseidon2::Poseidon2Service};
 
-    let program =
-        circom_mpc_compiler::compile(circuit_path("precomputation_poseidon2_test"), &config())
-            .unwrap();
+    let program = circom_mpc_compiler::compile::<Fr>(
+        circuit_path("precomputation_poseidon2_test"),
+        &config(),
+    )
+    .unwrap();
     let values = [Fr::from(1u64), Fr::from(2u64), Fr::from(3u64)];
 
     // The proof run: preparing `Rep3Driver` derives a zero Poseidon2 mask budget (its only
@@ -432,9 +437,11 @@ fn precomputing_poseidon2_removes_its_rounds_from_the_proof_run() {
 fn precomputed_poseidon2_promotes_a_public_input_to_a_trivial_share() {
     use circom_mpc_vm::{GadgetPrecomputation, InputValue, gadgets::poseidon2::Poseidon2Service};
 
-    let program =
-        circom_mpc_compiler::compile(circuit_path("precomputation_mixed_domain_test"), &config())
-            .unwrap();
+    let program = circom_mpc_compiler::compile::<Fr>(
+        circuit_path("precomputation_mixed_domain_test"),
+        &config(),
+    )
+    .unwrap();
     let values = [Fr::from(1u64), Fr::from(2u64), Fr::from(3u64)];
 
     // `share_inputs` only secret-shares `Bank::Shared` inputs - `a` is `Bank::Public`, so each
@@ -471,7 +478,7 @@ fn reordered_round_operands_run_under_plain_and_rep3() {
         let mut config = config();
         config.opt_level = opt_level;
         let program =
-            circom_mpc_compiler::compile(circuit_path("wide_schedule_round_order"), &config)
+            circom_mpc_compiler::compile::<Fr>(circuit_path("wide_schedule_round_order"), &config)
                 .unwrap();
         assert_eq!(program.statistics().multiplication_rounds, 1);
         assert_eq!(program.statistics().multiplication_elements, 2);

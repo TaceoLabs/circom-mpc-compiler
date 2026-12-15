@@ -10,7 +10,7 @@
 // warn on the rest.
 #![allow(dead_code)]
 
-use std::{fs::File, str::FromStr};
+use std::fs::File;
 
 /// The workspace root: `circuits/`, `inputs/`, and `kats/` live there, not under this crate.
 pub fn manifest_dir() -> &'static str {
@@ -25,18 +25,18 @@ pub fn libs_path() -> std::path::PathBuf {
     format!("{}/circuits/node_modules/", manifest_dir()).into()
 }
 
-pub fn read_field_element(s: &str) -> ark_bn254::Fr {
+pub fn read_field_element<F: ark_ff::PrimeField>(s: &str) -> F {
     if let Some(striped) = s.strip_prefix('-') {
-        -ark_bn254::Fr::from_str(striped).unwrap()
+        -F::from_str(striped).unwrap_or_else(|_| panic!("not a field element: {s}"))
     } else {
-        ark_bn254::Fr::from_str(s).unwrap()
+        F::from_str(s).unwrap_or_else(|_| panic!("not a field element: {s}"))
     }
 }
 
 /// Every `kats/<fn_name>/input<i>.json`, in order.
-pub fn inputs_from_test_name(fn_name: &str) -> Vec<Vec<ark_bn254::Fr>> {
+pub fn inputs_from_test_name<F: ark_ff::PrimeField>(fn_name: &str) -> Vec<Vec<F>> {
     let root = manifest_dir();
-    let mut inputs: Vec<Vec<ark_bn254::Fr>> = Vec::new();
+    let mut inputs: Vec<Vec<F>> = Vec::new();
     let mut i = 0;
     loop {
         let Ok(input_file) = File::open(format!("{root}/kats/{fn_name}/input{i}.json")) else {

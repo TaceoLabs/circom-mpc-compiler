@@ -3,8 +3,7 @@
 //! driver - and runs it exactly once. `run` consumes the `Vm`, so a one-shot driver's lifecycle is
 //! enforced by the type system rather than at runtime.
 
-use ark_bn254::Fr;
-use ark_ff::{One, Zero};
+use ark_ff::{One as _, Zero as _};
 use circom_mpc_program::{
     Bank, BatchKind, GadgetBatch, GadgetKind, InputValue, InputValues, Instruction, Opcode,
     Program, RoundIdx, Slot, WitnessSource,
@@ -12,8 +11,11 @@ use circom_mpc_program::{
 use mpc_core::protocols::{rep3::Rep3State, shamir::ShamirState};
 use mpc_net::Network;
 
-use crate::driver::{
-    IsZeroRevealTrace, VmDriver, plain::PlainDriver, rep3::Rep3Driver, shamir::ShamirDriver,
+use crate::{
+    VmField,
+    driver::{
+        IsZeroRevealTrace, VmDriver, plain::PlainDriver, rep3::Rep3Driver, shamir::ShamirDriver,
+    },
 };
 
 /// One physical bank (`public`/`shared`), indexed by [`Slot`] instead of a bare `usize` - the one
@@ -106,17 +108,17 @@ impl<S> Default for GadgetPrecomputation<S> {
 /// reserved constant `1`) and a secret-shared remainder. The split's one batched `open` happens
 /// inside `run` itself, so there is no separate "pass the matching driver" step afterward.
 #[derive(Debug, Clone)]
-pub struct Witness<S> {
+pub struct Witness<F, S> {
     /// The opened public prefix, including the reserved leading `1`.
-    pub public_inputs: Vec<Fr>,
+    pub public_inputs: Vec<F>,
     /// The secret-shared remainder.
     pub witness: Vec<S>,
 }
 
-impl<S> Witness<S> {
+impl<F, S> Witness<F, S> {
     /// Splits this witness back into its two parts.
     #[must_use]
-    pub fn into_parts(self) -> (Vec<Fr>, Vec<S>) {
+    pub fn into_parts(self) -> (Vec<F>, Vec<S>) {
         (self.public_inputs, self.witness)
     }
 
@@ -133,11 +135,11 @@ impl<S> Witness<S> {
     }
 }
 
-impl Witness<Fr> {
+impl<V> Witness<V, V> {
     /// Recombines a plain witness into one flat vector, in original witness order - the common
     /// case for a `PlainDriver` run, which has nothing left to keep secret.
     #[must_use]
-    pub fn into_full(mut self) -> Vec<Fr> {
+    pub fn into_full(mut self) -> Vec<V> {
         self.public_inputs.append(&mut self.witness);
         self.public_inputs
     }
@@ -147,12 +149,12 @@ impl Witness<Fr> {
 /// [`Vm::plain`] or [`Vm::rep3`] (or [`Vm::new`] for a custom driver), optionally attach host
 /// precomputation with [`Vm::with_precomputation`], then consume it with [`Vm::run`].
 pub struct Vm<'p, D: VmDriver> {
-    program: &'p Program,
+    program: &'p Program<D::Field>,
     driver: D,
     precomputation: GadgetPrecomputation<D::Share>,
     // Execution state: empty until `run` allocates it, private so the pre-run state is
     // unobservable and `run` consuming `self` is the only way to fill it in.
-    public: SlotBank<Fr>,
+    public: SlotBank<D::Field>,
     shared: SlotBank<D::Share>,
     pending_mul_lhs: Vec<D::Share>,
     pending_mul_rhs: Vec<D::Share>,
@@ -162,7 +164,7 @@ pub struct Vm<'p, D: VmDriver> {
 impl<'p, D: VmDriver> Vm<'p, D> {
     /// Builds a `Vm` prepared to run `program` once against `driver`.
     #[must_use]
-    pub fn new(program: &'p Program, driver: D) -> Self {
+    pub fn new(program: &'p Program<D::Field>, driver: D) -> Self {
         Self {
             program,
             driver,
@@ -190,12 +192,12 @@ impl<'p, D: VmDriver> Vm<'p, D> {
     ///
     /// Returns an error if `inputs` doesn't match the program's declared inputs, the attached
     /// precomputation is short, mismatched, or has entries left over once the run finishes, the
-    /// driver itself fails, or the program has an unattached `BatchKind::PrecomputedPoseidon2`
-    /// batch.
-    pub fn run<I: InputValues<D::Share> + ?Sized>(
+    /// driver itself fails, or the program has an unattached
+    /// `BatchKind::PrecomputedPoseidon2` batch.
+    pub fn run<I: InputValues<D::Field, D::Share> + ?Sized>(
         mut self,
         inputs: &I,
-    ) -> eyre::Result<Witness<D::Share>> {
+    ) -> eyre::Result<Witness<D::Field, D::Share>> {
         let inputs = inputs.as_inputs(self.program)?;
         eyre::ensure!(
             inputs.len() == self.program.num_inputs(),
@@ -231,10 +233,10 @@ impl<'p, D: VmDriver> Vm<'p, D> {
     /// # Errors
     ///
     /// Everything [`Vm::check_consistency`] and [`Vm::run`] return.
-    pub fn run_checked<I: InputValues<D::Share> + ?Sized>(
+    pub fn run_checked<I: InputValues<D::Field, D::Share> + ?Sized>(
         mut self,
         inputs: &I,
-    ) -> eyre::Result<Witness<D::Share>> {
+    ) -> eyre::Result<Witness<D::Field, D::Share>> {
         self.check_consistency(inputs)?;
         self.run(inputs)
     }
@@ -248,10 +250,7 @@ impl<'p, D: VmDriver> Vm<'p, D> {
     /// aborts every party before any secret is touched. A single-party driver has nothing to
     /// compare and always succeeds.
     ///
-    /// The Shamir driver generates nothing before this check, see [`Vm::prepare`]. The rep3 driver
-    /// prepares its Poseidon2 masks in [`Vm::rep3`], so a program mismatch that changes that
-    /// budget already desynchronizes the parties there, which fails with a network error instead
-    /// of this check's.
+    /// No driver generates anything before this check, see [`Vm::prepare`].
     ///
     /// Without this check, a party configured with a different program or a different value
     /// for a public input (`--mpc-public-input` included) silently produces an inconsistent
@@ -261,7 +260,7 @@ impl<'p, D: VmDriver> Vm<'p, D> {
     ///
     /// Returns an error if `inputs` doesn't match the program's declared inputs, a peer's digest
     /// differs, or the exchange fails.
-    pub fn check_consistency<I: InputValues<D::Share> + ?Sized>(
+    pub fn check_consistency<I: InputValues<D::Field, D::Share> + ?Sized>(
         &mut self,
         inputs: &I,
     ) -> eyre::Result<()> {
@@ -277,9 +276,9 @@ impl<'p, D: VmDriver> Vm<'p, D> {
         agreed
     }
 
-    fn initialize_inputs(&mut self, inputs: &[InputValue<D::Share>]) -> eyre::Result<()> {
+    fn initialize_inputs(&mut self, inputs: &[InputValue<D::Field, D::Share>]) -> eyre::Result<()> {
         let slots = self.program.slots();
-        self.public = SlotBank(vec![Fr::zero(); slots.public as usize]);
+        self.public = SlotBank(vec![D::Field::zero(); slots.public as usize]);
         self.shared = SlotBank(vec![D::Share::default(); slots.shared as usize]);
 
         for (i, c) in self.program.constants().iter().enumerate() {
@@ -302,7 +301,7 @@ impl<'p, D: VmDriver> Vm<'p, D> {
     fn execute_instructions(&mut self) -> eyre::Result<()> {
         // A plain reference copy, independent of `self`, avoids borrowing `self.program` across
         // calls that mutate the VM's execution state.
-        let program: &'p Program = self.program;
+        let program: &'p Program<D::Field> = self.program;
         for instr in program.instructions() {
             match *instr {
                 Instruction::Arith { op, dst, a, b } => self.execute_arithmetic(op, dst, a, b),
@@ -384,8 +383,8 @@ impl<'p, D: VmDriver> Vm<'p, D> {
 
     fn finish_witness(
         &mut self,
-        inputs: &[InputValue<D::Share>],
-    ) -> eyre::Result<Witness<D::Share>> {
+        inputs: &[InputValue<D::Field, D::Share>],
+    ) -> eyre::Result<Witness<D::Field, D::Share>> {
         // Neither check depends on the witness itself, so run them first: they usually point at
         // the real preprocessing bug, and must not be masked by a malformed witness split below.
         eyre::ensure!(
@@ -426,7 +425,7 @@ impl<'p, D: VmDriver> Vm<'p, D> {
             "open must return one value per opened share"
         );
         eyre::ensure!(
-            public_inputs[0] == Fr::one(),
+            public_inputs[0] == D::Field::one(),
             "witness position 0 must be the reserved constant 1, got something else - either the \
              program is malformed or num_public_witness is misaligned"
         );
@@ -441,13 +440,13 @@ impl<'p, D: VmDriver> Vm<'p, D> {
     fn collect_witness(
         &mut self,
         sources: &[WitnessSource],
-        inputs: &[InputValue<D::Share>],
+        inputs: &[InputValue<D::Field, D::Share>],
     ) -> Vec<D::Share> {
         let mut witness = Vec::with_capacity(sources.len());
         for source in sources {
             witness.push(match *source {
-                WitnessSource::One => self.driver.promote(Fr::one()),
-                WitnessSource::Zero => self.driver.promote(Fr::zero()),
+                WitnessSource::One => self.driver.promote(D::Field::one()),
+                WitnessSource::Zero => self.driver.promote(D::Field::zero()),
                 WitnessSource::Input(input_index) => match &inputs[input_index.index()] {
                     InputValue::Public(value) => self.driver.promote(*value),
                     InputValue::Secret(value) => value.clone(),
@@ -502,7 +501,7 @@ impl<'p, D: VmDriver> Vm<'p, D> {
 
         if !needs_mpc {
             let public = &self.public;
-            let inputs: Vec<Fr> = batch
+            let inputs: Vec<D::Field> = batch
                 .input_slots
                 .iter()
                 .map(|input| {
@@ -703,8 +702,11 @@ impl<'p, D: VmDriver> Vm<'p, D> {
 
 /// The value [`Vm::check_consistency`] compares across parties: SHA-256 over a domain tag, the
 /// program digest, and every input's index with its value if public.
-fn consistency_digest<S>(program: &Program, inputs: &[InputValue<S>]) -> eyre::Result<[u8; 32]> {
-    use ark_ff::{BigInteger, PrimeField};
+fn consistency_digest<F: VmField, S>(
+    program: &Program<F>,
+    inputs: &[InputValue<F, S>],
+) -> eyre::Result<[u8; 32]> {
+    use ark_ff::BigInteger as _;
     use sha2::{Digest, Sha256};
 
     eyre::ensure!(
@@ -730,28 +732,32 @@ fn consistency_digest<S>(program: &Program, inputs: &[InputValue<S>]) -> eyre::R
     Ok(hasher.finalize().into())
 }
 
-impl<'p> Vm<'p, PlainDriver> {
+impl<'p, F: VmField> Vm<'p, PlainDriver<F>> {
     /// A single-party reference [`Vm`] - see [`PlainDriver`].
     #[must_use]
-    pub fn plain(program: &'p Program) -> Self {
-        Self::new(program, PlainDriver)
+    pub fn plain(program: &'p Program<F>) -> Self {
+        Self::new(program, PlainDriver::default())
     }
 }
 
-impl<'p, 'n, N: Network> Vm<'p, Rep3Driver<'n, N>> {
-    /// Prepares a fresh rep3 [`Vm`] for one run - see [`Rep3Driver::new`].
+impl<'p, 'n, F: VmField, N: Network> Vm<'p, Rep3Driver<'n, F, N>> {
+    /// A fresh rep3 [`Vm`] for one run - see [`Rep3Driver::new`]. Sends nothing: the Poseidon2
+    /// mask pool is generated by [`Vm::prepare`], or at the start of [`Vm::run`].
     ///
     /// # Errors
     ///
-    /// Returns an error if `program` fails its own encoding checks, or preparing the Poseidon2
-    /// mask pool fails.
-    pub fn rep3(program: &'p Program, net: &'n N, state: &'n mut Rep3State) -> eyre::Result<Self> {
+    /// Returns an error if `program` fails its own encoding checks.
+    pub fn rep3(
+        program: &'p Program<F>,
+        net: &'n N,
+        state: &'n mut Rep3State,
+    ) -> eyre::Result<Self> {
         let driver = Rep3Driver::new(net, state, program)?;
         Ok(Self::new(program, driver))
     }
 }
 
-impl<'p, 'n, N: Network> Vm<'p, ShamirDriver<'n, N>> {
+impl<'p, 'n, F: VmField, N: Network> Vm<'p, ShamirDriver<'n, F, N>> {
     /// A fresh Shamir [`Vm`] for one run - see [`ShamirDriver::new`]. Sends nothing: the
     /// correlated randomness, the bit pools and the Poseidon2 mask pool are generated by
     /// [`Vm::prepare`], or at the start of [`Vm::run`].
@@ -761,16 +767,16 @@ impl<'p, 'n, N: Network> Vm<'p, ShamirDriver<'n, N>> {
     /// Returns an error if the threshold of `state` is 0, or what `program` draws can't be
     /// derived.
     pub fn shamir(
-        program: &'p Program,
+        program: &'p Program<F>,
         net: &'n N,
-        state: &'n mut ShamirState<Fr>,
+        state: &'n mut ShamirState<F>,
     ) -> eyre::Result<Self> {
         let driver = ShamirDriver::new(net, state, program)?;
         Ok(Self::new(program, driver))
     }
 }
 
-fn run_plain_batch(kind: GadgetKind, inputs: &[Fr]) -> eyre::Result<Vec<Fr>> {
+fn run_plain_batch<F: VmField>(kind: GadgetKind, inputs: &[F]) -> eyre::Result<Vec<F>> {
     use crate::gadgets::{aliascheck, iszero, num2bits};
 
     Ok(match kind {

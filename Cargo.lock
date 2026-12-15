@@ -3224,6 +3224,7 @@ dependencies = [
 name = "taceo-circom-mpc-compiler"
 version = "0.1.0"
 dependencies = [
+ "ark-bls12-381",
  "ark-bn254",
  "ark-ff 0.6.0",
  "clap",
@@ -3248,16 +3249,20 @@ dependencies = [
 name = "taceo-circom-mpc-program"
 version = "0.1.0"
 dependencies = [
+ "ark-bls12-381",
  "ark-bn254",
+ "ark-ff 0.6.0",
  "ark-serialize 0.6.0",
  "eyre",
  "sha2",
+ "taceo-poseidon2",
 ]
 
 [[package]]
 name = "taceo-circom-mpc-vm"
 version = "0.1.0"
 dependencies = [
+ "ark-bls12-381",
  "ark-bn254",
  "ark-ff 0.6.0",
  "eyre",
@@ -3408,6 +3413,19 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+]
+
+[[package]]
+name = "taceo-poseidon2"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "de6c6bdd8a6165baf839fbf37eb46d41b23db0c250dc06ef77fcb4cfc3368588"
+dependencies = [
+ "ark-bls12-381",
+ "ark-bn254",
+ "ark-ff 0.6.0",
+ "ark-std 0.6.0",
+ "num-traits",
 ]
 
 [[package]]

@@ -1,6 +1,8 @@
 //! `Program::write`/`Program::read`: a stable, hand-rolled binary format, independent of any
 //! particular Rust type's derive support (`Opcode`/`Bank` are plain fieldless enums over small
-//! integers, not `ark_serialize` types). An 8-byte magic + `u32` version identify the format;
+//! integers, not `ark_serialize` types). An 8-byte magic + `u32` version identify the format,
+//! followed by the field the program is over (its [`CircomField::CIRCOM_PRIME`] name, e.g.
+//! `bn128`) so a program can never be read - or run - as a program over another field;
 //! `constants` (the only field-element table) go through `ark_serialize`'s
 //! `CanonicalSerialize`/`CanonicalDeserialize`; everything else uses compact tags and
 //! little-endian integers. The instruction stream has a fixed record shape (16 bytes:
@@ -8,8 +10,9 @@
 
 use std::io::{Read, Write};
 
-use ark_bn254::Fr;
-use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
+use ark_serialize::CanonicalDeserialize;
+
+use crate::CircomField;
 
 struct LittleEndian;
 
@@ -91,7 +94,7 @@ impl WireIndex for ResultSlot {
 const MAGIC: &[u8; 8] = b"CMPCVM\0\0";
 /// Bump after release when the layout changes; `read` rejects anything else. Deliberately no
 /// compatibility shim: accepting an older layout could produce a plausible-looking wrong witness.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// Caps [`Program::read`] enforces against an untrusted or corrupted input before it allocates
 /// anything, so a malformed length field can't drive an unbounded allocation.
@@ -347,11 +350,14 @@ fn read_instructions<R: Read>(
     Ok(instructions)
 }
 
-fn read_constants<R: Read>(r: &mut R, limits: ProgramReadLimits) -> eyre::Result<Vec<Fr>> {
-    let count = checked_count::<Fr>(r.read_u64::<LittleEndian>()?, limits, "constant")?;
+fn read_constants<F: CanonicalDeserialize, R: Read>(
+    r: &mut R,
+    limits: ProgramReadLimits,
+) -> eyre::Result<Vec<F>> {
+    let count = checked_count::<F>(r.read_u64::<LittleEndian>()?, limits, "constant")?;
     let mut constants = Vec::with_capacity(count);
     for _ in 0..count {
-        constants.push(Fr::deserialize_compressed(&mut *r)?);
+        constants.push(F::deserialize_compressed(&mut *r)?);
     }
     Ok(constants)
 }
@@ -511,7 +517,7 @@ fn read_witness_sources<R: Read>(
     Ok(sources)
 }
 
-impl Program {
+impl<F: CircomField> Program<F> {
     /// SHA-256 over this program's [`Program::write`] encoding. Two programs with the same
     /// digest encode to the same bytes, so the digest identifies the exact bytecode, tables and
     /// constants a party is about to run.
@@ -536,6 +542,7 @@ impl Program {
     pub fn write<W: Write>(&self, w: &mut W) -> eyre::Result<()> {
         w.write_all(MAGIC)?;
         w.write_u32::<LittleEndian>(VERSION)?;
+        write_string(w, F::CIRCOM_PRIME)?;
 
         // instructions: fixed 16-byte records (1 opcode byte + 3 padding + three u32s). The
         // table-index variants (`Reshare`/`Gadget`) write their index as `a`, leaving `dst`/`b`
@@ -677,7 +684,14 @@ impl Program {
         let version = r.read_u32::<LittleEndian>()?;
         eyre::ensure!(
             version == VERSION,
-            "unsupported program format version {version}"
+            "unsupported program format version {version} (expected {VERSION}) - recompile the \
+             circuit with this version of the compiler"
+        );
+        let field = read_string(r, limits, "field name")?;
+        eyre::ensure!(
+            field == F::CIRCOM_PRIME,
+            "program is over the `{field}` field, but is being read as a program over `{}`",
+            F::CIRCOM_PRIME
         );
 
         let instructions = read_instructions(r, limits)?;
@@ -725,9 +739,51 @@ impl Program {
 
 #[cfg(test)]
 mod tests {
+    use ark_bn254::Fr;
+
+    use crate::{Program, ProgramParts, SlotCounts, WitnessSource};
+
+    fn encoded() -> Vec<u8> {
+        let program = Program::new(ProgramParts {
+            instructions: Vec::new(),
+            constants: vec![Fr::from(7u64)],
+            input_domains: Vec::new(),
+            inputs: Vec::new(),
+            input_signals: Vec::new(),
+            rounds: Vec::new(),
+            round_operands: Vec::new(),
+            round_results: Vec::new(),
+            gadget_batches: Vec::new(),
+            witness_sources: vec![WitnessSource::One],
+            num_inputs: 0,
+            slots: SlotCounts {
+                public: 1,
+                shared: 0,
+                local: 0,
+            },
+            num_public_witness: 1,
+        })
+        .expect("the fixture program is well formed");
+        let mut bytes = Vec::new();
+        program
+            .write(&mut bytes)
+            .expect("writing to a Vec cannot fail");
+        bytes
+    }
+
+    #[test]
+    fn header_records_the_field() {
+        let bytes = encoded();
+        let field = &bytes[12..];
+        assert_eq!(&field[..8], &5u64.to_le_bytes(), "length of `bn128`");
+        assert_eq!(&field[8..13], b"bn128");
+        let read = Program::<Fr>::read_exact(&mut bytes.as_slice()).expect("same field");
+        assert_eq!(read.constants(), &[Fr::from(7u64)]);
+    }
+
     #[test]
     fn read_rejects_bad_magic() {
-        let err = super::Program::read(&mut [0u8; 16].as_slice())
+        let err = Program::<Fr>::read(&mut [0u8; 16].as_slice())
             .expect_err("all-zero bytes are not a valid magic");
         assert!(err.to_string().contains("bad magic"), "{err}");
     }
@@ -736,12 +792,13 @@ mod tests {
     fn read_rejects_unsupported_version() {
         let mut bytes = Vec::from(*super::MAGIC);
         bytes.extend_from_slice(&3u32.to_le_bytes());
-        let err = super::Program::read(&mut bytes.as_slice())
+        let err = Program::<Fr>::read(&mut bytes.as_slice())
             .expect_err("version 3 is not a supported program format");
         assert!(
             err.to_string()
                 .contains("unsupported program format version 3"),
             "{err}"
         );
+        assert!(err.to_string().contains("recompile the circuit"), "{err}");
     }
 }

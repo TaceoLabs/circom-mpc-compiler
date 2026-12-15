@@ -1,16 +1,17 @@
 //! `Program::new`'s encoding checks against real compiled circuits, mutated into deliberately
 //! malformed shapes via `Program::into_parts`.
 
+use ark_bn254::Fr;
 use circom_mpc_compiler::CompilerConfig;
 use circom_mpc_program::{Instruction, Program, RoundIdx, Slot};
 
-fn program(circuit: &str) -> Program {
+fn program(circuit: &str) -> Program<Fr> {
     let root = env!("CARGO_MANIFEST_DIR");
     let mut config = CompilerConfig::default();
     config
         .link_library
         .push(format!("{root}/../../circuits/node_modules/").into());
-    circom_mpc_compiler::compile(format!("{root}/../../circuits/{circuit}.circom"), &config)
+    circom_mpc_compiler::compile::<Fr>(format!("{root}/../../circuits/{circuit}.circom"), &config)
         .unwrap()
 }
 

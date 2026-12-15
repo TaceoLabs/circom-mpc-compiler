@@ -51,6 +51,7 @@ circom-mpc-compile circuits/multiplier3.circom -l circuits/node_modules/ --opt 2
 | --- | --- |
 | `<CIRCUIT>` | Circom main file to compile. |
 | `-o, --output <FILE>` | Output path. Defaults to `<circuit stem>.cmpc` in the current directory. |
+| `--curve <bn254\|bls12-381>` | Curve whose scalar field the circuit is compiled over. Defaults to `bn254`. The program records its field and can only be run over that field. Use `@taceo/circom-lib`'s `Poseidon2` over `bn254` and its `Poseidon2Bls12381` over `bls12-381`; each asserts its field. |
 | `--config <TOML>` | TOML file deserialized into `CompilerConfig` (`crates/circom-mpc-compiler/src/lib.rs`). Other flags override it. |
 | `-l, --link-library <DIR>` | Directory to resolve circom `include`s against. Repeatable. |
 | `--mpc-public-input <NAME>` | Input every MPC party holds in cleartext though it is not SNARK-public. Must name an input of the main component. Repeatable. |
@@ -94,7 +95,7 @@ Run `just` to list all recipes. Those used in CI:
 mutually matching. MPC public inputs and every `TACEO_REVEAL` site are reviewed as part of that set.
 
 **Gadget substitution (by design).** Templates named `Num2Bits`, `IsZero`, `AliasCheck`,
-`Poseidon2` and `TACEO_REVEAL` are replaced by built-in MPC gadgets and their bodies are never
+`Poseidon2`, `Poseidon2Bls12381` and `TACEO_REVEAL` are replaced by built-in MPC gadgets and their bodies are never
 compiled. They are matched **by name only**, so circomlib and `@taceo/circom-lib` circuits compile
 unchanged however the libraries are packaged (`circomlib`, `@circomlib/...`, vendored copies, any
 package manager layout). Consequences, accepted deliberately:
@@ -111,6 +112,13 @@ package manager layout). Consequences, accepted deliberately:
   because circom records canonicalized paths that depend on packaging. The warning never fails
   the compile. `compile_with_report` returns the same list programmatically.
 - Rename your own template if it is not meant to be the gadget.
+- The Poseidon2 gadget computes with the `taceo-poseidon2` round constants for the circuit's
+  field. `@taceo/circom-lib`'s `Poseidon2` (BN254) and `Poseidon2Bls12381` (BLS12-381) assert
+  their field, so using one with the wrong curve fails to compile in circom itself.
+- The compiler rejects a substituted template whose result signal count differs from the built-in
+  gadget's. Signal order is not checked: a template with the same count but another order fails
+  like the cases above, at proof verification. For Poseidon2 the expected layout is the one
+  introduced in `@taceo/circom-lib` 0.10.0; an older library fails to compile.
 
 Fingerprinting template sources was tried and rejected: it broke on every library upgrade, fork or
 vendored edit, while only guarding against a mistake that already fails at proof verification

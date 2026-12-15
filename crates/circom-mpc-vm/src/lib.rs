@@ -5,11 +5,13 @@
 
 pub mod counting_net;
 pub mod driver;
+mod field;
 pub mod gadgets;
 mod vm;
 
 pub use circom_mpc_program::{
     self as program, InputValue, InputValues, Program, ProgramReadLimits,
 };
+pub use field::VmField;
 pub use mpc_net;
 pub use vm::{GadgetPrecomputation, SiteTrace, Vm, Witness};

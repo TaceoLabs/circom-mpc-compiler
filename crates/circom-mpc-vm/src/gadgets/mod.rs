@@ -5,12 +5,12 @@ pub(crate) mod iszero;
 mod linear;
 pub(crate) mod num2bits;
 pub mod poseidon2;
-mod poseidon2_constants;
 
 use std::num::NonZeroUsize;
 
-use ark_bn254::Fr;
 use mpc_core::protocols::shamir::{ShamirPrimeFieldShare, ShamirState, bits};
+
+use crate::VmField;
 
 /// The threshold of `state`, which must be at least 1: with a threshold of 0 every share is the
 /// secret itself, so every single party would learn all the values it holds a share of.
@@ -18,7 +18,7 @@ use mpc_core::protocols::shamir::{ShamirPrimeFieldShare, ShamirState, bits};
 /// # Errors
 ///
 /// Returns an error if the threshold is 0.
-pub(crate) fn shamir_threshold(state: &ShamirState<Fr>) -> eyre::Result<NonZeroUsize> {
+pub(crate) fn shamir_threshold<F: VmField>(state: &ShamirState<F>) -> eyre::Result<NonZeroUsize> {
     NonZeroUsize::new(state.threshold).ok_or_else(|| {
         eyre::eyre!(
             "Shamir threshold 0 gives no privacy: every share would be the secret itself, use a \
@@ -30,23 +30,23 @@ pub(crate) fn shamir_threshold(state: &ShamirState<Fr>) -> eyre::Result<NonZeroU
 /// The preprocessed bit material the Shamir gadgets draw on: an edaBit per decomposed value and a
 /// daBit per bit moved between GF(2^8) and the field.
 #[derive(Default)]
-pub(crate) struct BitPools {
+pub(crate) struct BitPools<F: VmField> {
     /// edaBits, which mask one decomposition each.
-    pub(crate) edabits: bits::EdaBits<Fr>,
+    pub(crate) edabits: bits::EdaBits<F>,
     /// daBits, which convert one bit each.
-    pub(crate) dabits: bits::DaBits<Fr>,
+    pub(crate) dabits: bits::DaBits<F>,
 }
 
-impl BitPools {
+impl<F: VmField> BitPools<F> {
     /// The `num_bits` low bits of every value, least significant first, one value after the
     /// other: `bits::decompose` without a `Vec` per value.
     fn decompose<N: mpc_net::Network>(
         &mut self,
-        values: &[ShamirPrimeFieldShare<Fr>],
+        values: &[ShamirPrimeFieldShare<F>],
         num_bits: usize,
         net: &N,
-        state: &mut ShamirState<Fr>,
-    ) -> eyre::Result<Vec<ShamirPrimeFieldShare<Fr>>> {
+        state: &mut ShamirState<F>,
+    ) -> eyre::Result<Vec<ShamirPrimeFieldShare<F>>> {
         let selection = bits::decompose_binary(values, num_bits, &mut self.edabits, net, state)?;
         let (masks, dabits) = self.dabits.take(selection.len(), net, state)?;
         let opened = selection.open_masked(&masks, net, state.dealing())?;
@@ -60,11 +60,11 @@ impl BitPools {
 /// `mpc-core` exposes a selector for one value, but its vector conversion API does not. Keeping the
 /// selection here lets every VM gadget preserve circuit-wide batching without silently forcing the
 /// high-round Direct protocol when the driver requested Yao.
-fn a2b_many_selector<N: mpc_net::Network>(
-    inputs: &[mpc_core::protocols::rep3::Rep3PrimeFieldShare<ark_bn254::Fr>],
+fn a2b_many_selector<F: VmField, N: mpc_net::Network>(
+    inputs: &[mpc_core::protocols::rep3::Rep3PrimeFieldShare<F>],
     net: &N,
     state: &mut mpc_core::protocols::rep3::Rep3State,
-) -> eyre::Result<Vec<mpc_core::protocols::rep3::Rep3UintShare<ark_bn254::Fr>>> {
+) -> eyre::Result<Vec<mpc_core::protocols::rep3::Rep3UintShare<F>>> {
     use mpc_core::protocols::rep3::conversion::{self, A2BType};
 
     match state.a2b_type {
@@ -247,7 +247,7 @@ pub(crate) mod test_support {
         f: impl Fn(
             &N,
             &mut ShamirState<Fr>,
-            &mut BitPools,
+            &mut BitPools<Fr>,
             &[ShamirPrimeFieldShare<Fr>],
         ) -> eyre::Result<Vec<ShamirPrimeFieldShare<Fr>>>
         + Sync,
@@ -301,7 +301,7 @@ pub(crate) mod test_support {
         draw: Draw,
         net: &N,
         state: &mut ShamirState<Fr>,
-        pools: &mut BitPools,
+        pools: &mut BitPools<Fr>,
     ) -> eyre::Result<()> {
         let dabit_pairs = draw
             .dabits
@@ -322,7 +322,7 @@ pub(crate) mod test_support {
         f: impl Fn(
             &CountingNet<LocalNetwork>,
             &mut ShamirState<Fr>,
-            &mut BitPools,
+            &mut BitPools<Fr>,
             &[ShamirPrimeFieldShare<Fr>],
         ) -> eyre::Result<Vec<ShamirPrimeFieldShare<Fr>>>
         + Sync,
@@ -342,7 +342,7 @@ pub(crate) mod test_support {
         f: impl Fn(
             &LocalNetwork,
             &mut ShamirState<Fr>,
-            &mut BitPools,
+            &mut BitPools<Fr>,
             &[ShamirPrimeFieldShare<Fr>],
         ) -> eyre::Result<Vec<ShamirPrimeFieldShare<Fr>>>
         + Sync,

@@ -1,77 +1,85 @@
-//! `PlainDriver`: single-party execution in the clear - the reference driver. `Share = Local = Fr`: there
+//! `PlainDriver`: single-party execution in the clear - the reference driver. `Share = Local = F`: there
 //! is nothing to mask or reshare with only one party, so `reshare` is the identity and `mul_local`
 //! is a plain product.
 
-use ark_bn254::Fr;
+use std::marker::PhantomData;
 
 use super::{IsZeroRevealTrace, VmDriver};
-use crate::gadgets::{aliascheck, iszero, num2bits, poseidon2};
+use crate::{
+    VmField,
+    gadgets::{aliascheck, iszero, num2bits, poseidon2},
+};
 
-/// Single-party reference [`VmDriver`]: every share is the plain field element itself.
+/// Single-party reference [`VmDriver`] over the field `F`: every share is the plain field element
+/// itself.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct PlainDriver;
+pub struct PlainDriver<F>(PhantomData<F>);
 
-impl VmDriver for PlainDriver {
-    type Share = Fr;
+impl<F: VmField> VmDriver for PlainDriver<F> {
+    type Field = F;
+    type Share = F;
 
-    fn promote(&mut self, value: Fr) -> Fr {
+    fn promote(&mut self, value: F) -> F {
         value
     }
 
-    fn open(&mut self, shares: &[Fr]) -> eyre::Result<Vec<Fr>> {
+    fn open(&mut self, shares: &[F]) -> eyre::Result<Vec<F>> {
         Ok(shares.to_vec())
     }
 
-    fn add_ss(&mut self, a: &Fr, b: &Fr) -> Fr {
+    fn add_ss(&mut self, a: &F, b: &F) -> F {
         *a + *b
     }
 
-    fn sub_ss(&mut self, a: &Fr, b: &Fr) -> Fr {
+    fn sub_ss(&mut self, a: &F, b: &F) -> F {
         *a - *b
     }
 
-    fn add_sp(&mut self, a: &Fr, b: Fr) -> Fr {
+    fn add_sp(&mut self, a: &F, b: F) -> F {
         *a + b
     }
 
-    fn sub_sp(&mut self, a: &Fr, b: Fr) -> Fr {
+    fn sub_sp(&mut self, a: &F, b: F) -> F {
         *a - b
     }
 
-    fn sub_ps(&mut self, a: Fr, b: &Fr) -> Fr {
+    fn sub_ps(&mut self, a: F, b: &F) -> F {
         a - *b
     }
 
-    fn mul_sp(&mut self, a: &Fr, b: Fr) -> Fr {
+    fn mul_sp(&mut self, a: &F, b: F) -> F {
         *a * b
     }
 
-    fn mul_vec(&mut self, a: &[Fr], b: &[Fr]) -> eyre::Result<Vec<Fr>> {
+    fn mul_vec(&mut self, a: &[F], b: &[F]) -> eyre::Result<Vec<F>> {
         Ok(a.iter().zip(b).map(|(a, b)| *a * *b).collect())
     }
 
     fn poseidon2_requested_traces(
         &mut self,
         t: usize,
-        states: &[Fr],
+        states: &[F],
         result_requests: &[u32],
         result_offsets: &[u32],
-    ) -> eyre::Result<Vec<Fr>> {
+    ) -> eyre::Result<Vec<F>> {
         poseidon2::plain_trace_requested(t, states, result_requests, result_offsets)
     }
 
-    fn num2bits_traces(&mut self, n: usize, inputs: &[Fr]) -> eyre::Result<Vec<Fr>> {
+    fn num2bits_traces(&mut self, n: usize, inputs: &[F]) -> eyre::Result<Vec<F>> {
         Ok(inputs
             .iter()
             .flat_map(|&x| num2bits::plain_trace(x, n))
             .collect())
     }
 
-    fn is_zero_traces(&mut self, inputs: &[Fr]) -> eyre::Result<Vec<Fr>> {
+    fn is_zero_traces(&mut self, inputs: &[F]) -> eyre::Result<Vec<F>> {
         Ok(iszero::plain_trace_many(inputs))
     }
 
-    fn is_zero_reveal_traces(&mut self, inputs: &[Fr]) -> eyre::Result<Vec<IsZeroRevealTrace<Fr>>> {
+    fn is_zero_reveal_traces(
+        &mut self,
+        inputs: &[F],
+    ) -> eyre::Result<Vec<IsZeroRevealTrace<F, F>>> {
         Ok(inputs
             .iter()
             .map(|&x| {
@@ -85,7 +93,7 @@ impl VmDriver for PlainDriver {
             .collect())
     }
 
-    fn alias_check_traces(&mut self, inputs: &[Fr]) -> eyre::Result<Vec<Fr>> {
+    fn alias_check_traces(&mut self, inputs: &[F]) -> eyre::Result<Vec<F>> {
         eyre::ensure!(
             inputs.len().is_multiple_of(254),
             "alias_check_traces: {} inputs is not a multiple of 254",

@@ -6,17 +6,17 @@ pub mod plain;
 pub mod rep3;
 pub mod shamir;
 
-use ark_bn254::Fr;
+use crate::VmField;
 
 /// One fused `IsZero` trace together with its explicitly revealed result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct IsZeroRevealTrace<S> {
+pub struct IsZeroRevealTrace<F, S> {
     /// Secret-shared `1` when the input is zero, otherwise secret-shared `0`.
     pub is_zero: S,
     /// Secret-shared inverse helper used by the `IsZero` constraint.
     pub inverse: S,
     /// Publicly revealed value of `is_zero`.
-    pub revealed: Fr,
+    pub revealed: F,
 }
 
 /// What actually executes a compiled `Program`. Linear ops (`add_ss`/`sub_sp`/...) are infallible
@@ -25,8 +25,10 @@ pub struct IsZeroRevealTrace<S> {
 /// `*_traces` methods are the precomputation gadgets batched circuit-wide by `Vm::run`'s
 /// precompute services.
 pub trait VmDriver {
-    /// A valid share any linear op may consume - `Fr` in `PlainDriver`, `Rep3PrimeFieldShare<Fr>` in
-    /// a real rep3 driver.
+    /// The prime field the program runs over - its constants, public values and opened results.
+    type Field: VmField;
+    /// A valid share any linear op may consume - the field element itself in `PlainDriver`,
+    /// `Rep3PrimeFieldShare<Self::Field>` in a real rep3 driver.
     type Share: Clone + Default;
 
     /// Confirms that every party is about to run with the same `digest` (see
@@ -47,8 +49,7 @@ pub trait VmDriver {
     /// runs that, so the parties agree on the program before they exchange anything that is
     /// sized by it. Calling it again does nothing.
     ///
-    /// The default is a no-op, for a driver without preprocessing or one that prepares when it is
-    /// constructed (rep3).
+    /// The default is a no-op, for a driver without preprocessing.
     ///
     /// # Errors
     ///
@@ -71,20 +72,20 @@ pub trait VmDriver {
 
     /// Lifts a known-public value into `Share` representation - used when a `Public`-bank value
     /// ends up as a circuit output (the final witness is uniformly `Vec<Self::Share>`).
-    fn promote(&mut self, value: Fr) -> Self::Share;
+    fn promote(&mut self, value: Self::Field) -> Self::Share;
 
     /// `a + b`, both `Shared`.
     fn add_ss(&mut self, a: &Self::Share, b: &Self::Share) -> Self::Share;
     /// `a - b`, both `Shared`.
     fn sub_ss(&mut self, a: &Self::Share, b: &Self::Share) -> Self::Share;
     /// `a + b`, `a` `Shared`, `b` `Public`.
-    fn add_sp(&mut self, a: &Self::Share, b: Fr) -> Self::Share;
+    fn add_sp(&mut self, a: &Self::Share, b: Self::Field) -> Self::Share;
     /// `a - b`, `a` `Shared`, `b` `Public`.
-    fn sub_sp(&mut self, a: &Self::Share, b: Fr) -> Self::Share;
+    fn sub_sp(&mut self, a: &Self::Share, b: Self::Field) -> Self::Share;
     /// `a - b`, `a` `Public`, `b` `Shared`.
-    fn sub_ps(&mut self, a: Fr, b: &Self::Share) -> Self::Share;
+    fn sub_ps(&mut self, a: Self::Field, b: &Self::Share) -> Self::Share;
     /// `a * b`, `a` `Shared`, `b` `Public`.
-    fn mul_sp(&mut self, a: &Self::Share, b: Fr) -> Self::Share;
+    fn mul_sp(&mut self, a: &Self::Share, b: Self::Field) -> Self::Share;
 
     /// Executes one complete multiplication stage in a single vectorized network call.
     ///
@@ -99,12 +100,12 @@ pub trait VmDriver {
     /// split of the witness into co-snarks' `SharedWitness` shape - a cleartext `public_inputs`
     /// prefix and a secret-shared remainder (see [`crate::Witness`]).
     ///
-    /// The identity for `PlainDriver`, whose `Share` is already `Fr`.
+    /// The identity for `PlainDriver`, whose `Share` is already `Self::Field`.
     ///
     /// # Errors
     ///
     /// Returns an error if the underlying network round fails.
-    fn open(&mut self, shares: &[Self::Share]) -> eyre::Result<Vec<Fr>>;
+    fn open(&mut self, shares: &[Self::Share]) -> eyre::Result<Vec<Self::Field>>;
 
     /// Poseidon2 traces for a batch of sites. `states` is `sites * t` shares (one length-`t` state
     /// per site, concatenated). `result_offsets` is a CSR row pointer with one row per site; each
@@ -150,7 +151,7 @@ pub trait VmDriver {
     fn is_zero_reveal_traces(
         &mut self,
         inputs: &[Self::Share],
-    ) -> eyre::Result<Vec<IsZeroRevealTrace<Self::Share>>>;
+    ) -> eyre::Result<Vec<IsZeroRevealTrace<Self::Field, Self::Share>>>;
     /// `inputs` is `sites * 254` shares; returns `sites * 519` shares - see
     /// `ir::GadgetKind::AliasCheck`'s doc for the exact layout.
     ///

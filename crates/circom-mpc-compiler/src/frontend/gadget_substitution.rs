@@ -1,7 +1,7 @@
 //! Reports which templates were replaced by built-in MPC gadgets.
 //!
-//! `build.rs` replaces every template named `Num2Bits`, `IsZero`, `AliasCheck`, `Poseidon2` or
-//! `TACEO_REVEAL` by a built-in gadget and never compiles its body. That is deliberate and
+//! `build.rs` replaces every template named `Num2Bits`, `IsZero`, `AliasCheck`, `Poseidon2`,
+//! `Poseidon2Bls12381` or `TACEO_REVEAL` by a built-in gadget and never compiles its body. That is deliberate and
 //! documented (README, "Gadget substitution"): this compiler is meant to run circomlib and
 //! `@taceo/circom-lib` circuits unchanged. To make the substitution visible rather than silent,
 //! every substituted template is logged with the file it came from, and a warning is logged when
@@ -20,12 +20,13 @@ use std::{
 use circom_program_structure::program_archive::ProgramArchive;
 
 /// Template names `build.rs` replaces by a gadget, with the file each one is defined in by its
-/// library: circomlib for the first three, `@taceo/circom-lib` for the last two.
+/// library: circomlib for the first three, `@taceo/circom-lib` for the rest.
 pub(crate) const GADGET_TEMPLATES: &[(&str, &str)] = &[
     ("Num2Bits", "bitify.circom"),
     ("IsZero", "comparators.circom"),
     ("AliasCheck", "aliascheck.circom"),
     ("Poseidon2", "poseidon2.circom"),
+    ("Poseidon2Bls12381", "poseidon2.circom"),
     ("TACEO_REVEAL", "reveal.circom"),
 ];
 

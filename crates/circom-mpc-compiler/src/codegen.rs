@@ -5,11 +5,11 @@
 //! `mul_split` used while lowering), linear-scan slot allocation over liveness, and instruction
 //! emission.
 
-use ark_bn254::Fr;
+use ark_ff::PrimeField;
 use circom_mpc_program::{
-    Bank, BatchIdx, BatchKind, GadgetBatch, InputBinding, InputIdx, InputSignal, Instruction,
-    Opcode, Program, ProgramParts, ResultSlot, ResultTarget, RoundEntry, RoundIdx, SiteInput, Slot,
-    SlotCounts, WitnessSource,
+    Bank, BatchIdx, BatchKind, CircomField, GadgetBatch, InputBinding, InputIdx, InputSignal,
+    Instruction, Opcode, Program, ProgramParts, ResultSlot, ResultTarget, RoundEntry, RoundIdx,
+    SiteInput, Slot, SlotCounts, WitnessSource,
 };
 use eyre::WrapErr;
 
@@ -106,7 +106,7 @@ impl Arena {
 /// slot must still hold the right value after the instruction stream finishes, when the direct
 /// witness-source projection reads it - freeing it mid-stream would let a later instruction
 /// clobber it.
-fn compute_last_use(graph: &Graph) -> Vec<usize> {
+fn compute_last_use<F: PrimeField>(graph: &Graph<F>) -> Vec<usize> {
     let nodes = graph.nodes();
     let mut last_use: Vec<usize> = (0..nodes.len()).collect();
     for (i, node) in nodes.iter().enumerate() {
@@ -128,7 +128,11 @@ fn compute_last_use(graph: &Graph) -> Vec<usize> {
 /// an earlier pass broke that invariant, which is exactly the case
 /// `Unsupported`-style errors elsewhere in this compiler exist to catch instead of silently
 /// mis-encoding.
-fn select_opcode(op: &Op, da: Domain, db: Domain) -> eyre::Result<(Opcode, Bank, bool)> {
+fn select_opcode<F: PrimeField>(
+    op: &Op<F>,
+    da: Domain,
+    db: Domain,
+) -> eyre::Result<(Opcode, Bank, bool)> {
     use Domain::{Public, Shared};
     if da == Domain::Local || db == Domain::Local {
         eyre::bail!(
@@ -199,7 +203,11 @@ struct BatchSchedule {
 
 /// Plans the gadget batches, folds in the fusions, and extends `last_use` so a site's inputs stay
 /// alive until its batch's anchor.
-fn plan_batches(graph: &Graph, domain: &[Domain], last_use: &mut [usize]) -> BatchSchedule {
+fn plan_batches<F: PrimeField>(
+    graph: &Graph<F>,
+    domain: &[Domain],
+    last_use: &mut [usize],
+) -> BatchSchedule {
     let nodes = graph.nodes();
     let plans = plan_gadget_batches(graph, domain);
 
@@ -247,9 +255,9 @@ struct GadgetResultLayout {
 
 /// Phase A's result: the reserved (never recycled) slot regions - constants, gadget results, kept
 /// inputs - and the tables that map a surviving `GadgetResult` node to its physical slot.
-struct Reservation {
+struct Reservation<F> {
     slot: Vec<Option<Loc>>,
-    constants: Vec<Fr>,
+    constants: Vec<F>,
     gadgets: GadgetResultLayout,
     input_domains: Vec<Bank>,
     input_bindings: Vec<InputBinding>,
@@ -262,10 +270,13 @@ struct Reservation {
 ///
 /// Public bank: constants, public gadget results, then Public-domain kept `Op::Input`.
 /// Shared bank: shared gadget results, then Shared-domain kept `Op::Input`.
-fn reserve_slots(graph: &Graph, domain: &[Domain]) -> eyre::Result<Reservation> {
+fn reserve_slots<F: PrimeField>(
+    graph: &Graph<F>,
+    domain: &[Domain],
+) -> eyre::Result<Reservation<F>> {
     let nodes = graph.nodes();
     let mut slot: Vec<Option<Loc>> = vec![None; nodes.len()];
-    let mut constants: Vec<Fr> = Vec::new();
+    let mut constants: Vec<F> = Vec::new();
     let mut p_next: u32 = 0;
     let mut s_next: u32 = 0;
 
@@ -307,8 +318,8 @@ fn reserve_slots(graph: &Graph, domain: &[Domain]) -> eyre::Result<Reservation> 
 }
 
 /// Reserves each gadget site's surviving result slots, contiguously and in site order.
-fn reserve_gadget_results(
-    graph: &Graph,
+fn reserve_gadget_results<F: PrimeField>(
+    graph: &Graph<F>,
     domain: &[Domain],
     p_next: &mut u32,
     s_next: &mut u32,
@@ -383,8 +394,8 @@ fn reserve_gadget_results(
 }
 
 /// Reserves one slot per kept `Op::Input` node, in its input's own bank.
-fn reserve_inputs(
-    graph: &Graph,
+fn reserve_inputs<F: PrimeField>(
+    graph: &Graph<F>,
     slot: &mut [Option<Loc>],
     p_next: &mut u32,
     s_next: &mut u32,
@@ -450,7 +461,11 @@ struct Emitter {
 }
 
 impl Emitter {
-    fn new(graph: &Graph, reservation: &mut Reservation, last_use: Vec<usize>) -> Self {
+    fn new<F: PrimeField>(
+        graph: &Graph<F>,
+        reservation: &mut Reservation<F>,
+        last_use: Vec<usize>,
+    ) -> Self {
         let arena = Arena {
             p: BankAlloc::starting_at(reservation.p_next),
             s: BankAlloc::starting_at(reservation.s_next),
@@ -483,12 +498,12 @@ impl Emitter {
 
     /// Phase B: the forward walk over `graph.nodes()` allocating recyclable slots and emitting
     /// instructions, servicing each gadget batch at its anchor node.
-    fn run(
+    fn run<F: PrimeField>(
         &mut self,
-        graph: &Graph,
+        graph: &Graph<F>,
         domain: &[Domain],
         schedule: &BatchSchedule,
-        reservation: &Reservation,
+        reservation: &Reservation<F>,
     ) -> eyre::Result<()> {
         let nodes = graph.nodes();
         let mut i = 0usize;
@@ -536,7 +551,12 @@ impl Emitter {
         Ok(())
     }
 
-    fn emit_arith(&mut self, nodes: &[Node], i: usize, domain: &[Domain]) -> eyre::Result<()> {
+    fn emit_arith<F: PrimeField>(
+        &mut self,
+        nodes: &[Node<F>],
+        i: usize,
+        domain: &[Domain],
+    ) -> eyre::Result<()> {
         let node = &nodes[i];
         let da = domain[node.inputs[0].index()];
         let db = domain[node.inputs[1].index()];
@@ -564,7 +584,12 @@ impl Emitter {
         Ok(())
     }
 
-    fn emit_mul_local(&mut self, nodes: &[Node], i: usize, domain: &[Domain]) -> eyre::Result<()> {
+    fn emit_mul_local<F: PrimeField>(
+        &mut self,
+        nodes: &[Node<F>],
+        i: usize,
+        domain: &[Domain],
+    ) -> eyre::Result<()> {
         let node = &nodes[i];
         let sa = self.slot[node.inputs[0].index()].expect("operand not yet resolved");
         let sb = self.slot[node.inputs[1].index()].expect("operand not yet resolved");
@@ -595,7 +620,12 @@ impl Emitter {
         Ok(())
     }
 
-    fn emit_round(&mut self, nodes: &[Node], i: usize, round_id: RoundId) -> eyre::Result<()> {
+    fn emit_round<F: PrimeField>(
+        &mut self,
+        nodes: &[Node<F>],
+        i: usize,
+        round_id: RoundId,
+    ) -> eyre::Result<()> {
         let node = &nodes[i];
         eyre::ensure!(
             self.pending_mul_locals == node.inputs,
@@ -669,9 +699,9 @@ impl Emitter {
     /// instruction stream (see `Opcode::Gadget`), so a site whose inputs are computed is fine -
     /// needed by circuits whose Poseidon2 sites chain through secret multiplications. The Gadget
     /// node's own value is never read directly (only via `GadgetResult`), so it needs no slot.
-    fn collect_site_inputs(
+    fn collect_site_inputs<F: PrimeField>(
         &mut self,
-        nodes: &[Node],
+        nodes: &[Node<F>],
         i: usize,
         site_id: usize,
     ) -> eyre::Result<()> {
@@ -696,9 +726,9 @@ impl Emitter {
 
     /// Every batch anchored at `i` is serviced now: all of its sites' inputs are resolved, and
     /// `plan_gadget_batches` has checked that nothing reads its results before this point.
-    fn service_batches(
+    fn service_batches<F: PrimeField>(
         &mut self,
-        nodes: &[Node],
+        nodes: &[Node<F>],
         i: usize,
         schedule: &BatchSchedule,
     ) -> eyre::Result<()> {
@@ -730,9 +760,9 @@ impl Emitter {
 
 /// Assembles the planned batches into their runtime tables; slot lists follow each plan's own site
 /// order.
-fn assemble_batches(
+fn assemble_batches<F: PrimeField>(
     schedule: &BatchSchedule,
-    reservation: &Reservation,
+    reservation: &Reservation<F>,
     emission: &Emission,
 ) -> Vec<GadgetBatch> {
     schedule
@@ -747,9 +777,9 @@ fn assemble_batches(
         .collect()
 }
 
-fn assemble_fused_batch(
+fn assemble_fused_batch<F: PrimeField>(
     fusion: &IsZeroRevealPlan,
-    reservation: &Reservation,
+    reservation: &Reservation<F>,
     emission: &Emission,
 ) -> GadgetBatch {
     let mut result_requests = Vec::new();
@@ -818,9 +848,9 @@ fn assemble_fused_batch(
     }
 }
 
-fn assemble_normal_batch(
+fn assemble_normal_batch<F: PrimeField>(
     plan: &BatchPlan,
-    reservation: &Reservation,
+    reservation: &Reservation<F>,
     emission: &Emission,
 ) -> GadgetBatch {
     let mut input_slots = Vec::new();
@@ -882,7 +912,10 @@ fn assemble_normal_batch(
 /// Pass/codegen unit tests intentionally use hand-built graphs without a witness projection.
 /// That diagnostic-only contract is preserved (empty result) without requiring their synthetic
 /// signal metadata to describe inputs that no runtime will ever project.
-fn build_witness_sources(graph: &Graph, slot: &[Option<Loc>]) -> eyre::Result<Vec<WitnessSource>> {
+fn build_witness_sources<F: PrimeField>(
+    graph: &Graph<F>,
+    slot: &[Option<Loc>],
+) -> eyre::Result<Vec<WitnessSource>> {
     if graph.signal_to_witness.is_empty() {
         return Ok(Vec::new());
     }
@@ -940,7 +973,10 @@ fn build_witness_sources(graph: &Graph, slot: &[Option<Loc>]) -> eyre::Result<Ve
 /// # Errors
 ///
 /// Returns an error if a name in `graph.public_inputs()` has no matching entry in `input_signals`.
-fn num_public_witness(graph: &Graph, input_signals: &[InputSignal]) -> eyre::Result<u32> {
+fn num_public_witness<F: PrimeField>(
+    graph: &Graph<F>,
+    input_signals: &[InputSignal],
+) -> eyre::Result<u32> {
     let mut count: u32 = 1 + u32::try_from(graph.num_outputs())
         .expect("num_outputs fits in u32 - an earlier pass already sized every slot as u32");
     for name in graph.public_inputs() {
@@ -968,7 +1004,7 @@ fn num_public_witness(graph: &Graph, input_signals: &[InputSignal]) -> eyre::Res
 ///
 /// Returns an error if `graph` isn't a validly lowered graph - e.g. a `Local`-domain value reaches
 /// an arithmetic op directly, or a secret x secret `Mul` survived MPC lowering.
-pub(crate) fn compile(graph: &Graph) -> eyre::Result<Program> {
+pub(crate) fn compile<F: CircomField>(graph: &Graph<F>) -> eyre::Result<Program<F>> {
     let domain = compute_domains(graph);
     let mut last_use = compute_last_use(graph);
     let schedule = plan_batches(graph, &domain, &mut last_use);
@@ -1058,7 +1094,7 @@ mod tests {
             Node::new(Op::MulLocal, vec![ValueId::new(0), ValueId::new(1)]),
             Node::new(Op::Add, vec![ValueId::new(2), ValueId::new(0)]),
         ];
-        let graph = Graph::from_parts(GraphParts {
+        let graph = Graph::<Fr>::from_parts(GraphParts {
             nodes,
             outputs: vec![(SignalIdx::new(0), ValueId::new(3))],
             num_inputs: 2,
@@ -1072,7 +1108,7 @@ mod tests {
     }
 
     /// Two secret products reshared in one round, with the round's slots in the given order.
-    fn two_product_round(slot_order: [usize; 2]) -> Graph {
+    fn two_product_round(slot_order: [usize; 2]) -> Graph<Fr> {
         let mul_locals = [ValueId::new(4), ValueId::new(5)];
         let nodes = vec![
             Node::new(Op::Input(SignalIdx::new(2)), vec![]), // 0: a
@@ -1137,11 +1173,11 @@ mod tests {
     }
 
     fn graph_with_sites(
-        nodes: Vec<Node>,
+        nodes: Vec<Node<Fr>>,
         outputs: Vec<(SignalIdx, ValueId)>,
         sites: Vec<GadgetSite>,
         num_inputs: usize,
-    ) -> Graph {
+    ) -> Graph<Fr> {
         // A witness over every signal and one input signal covering every input, so `compile`'s
         // `Program::new` sees a complete program.
         Graph::from_parts(GraphParts {

@@ -6,6 +6,7 @@
 //!
 //! Synthetic, because round shape must be known in advance to assert on.
 
+use ark_bn254::Fr;
 use circom_mpc_compiler::CompilerConfig;
 
 mod common;
@@ -20,7 +21,7 @@ fn config() -> CompilerConfig {
 
 #[test]
 fn chain_of_dependent_products_needs_one_round_per_depth() {
-    let program = circom_mpc_compiler::compile(circuit_path("mul_chain"), &config()).unwrap();
+    let program = circom_mpc_compiler::compile::<Fr>(circuit_path("mul_chain"), &config()).unwrap();
     let stats = program.statistics();
     assert_eq!(stats.multiplication_rounds, 3, "{stats:?}");
     assert_eq!(stats.multiplication_elements, 3, "{stats:?}");
@@ -30,7 +31,7 @@ fn chain_of_dependent_products_needs_one_round_per_depth() {
 
 #[test]
 fn balanced_tree_batches_each_level_into_one_round() {
-    let program = circom_mpc_compiler::compile(circuit_path("mul_tree"), &config()).unwrap();
+    let program = circom_mpc_compiler::compile::<Fr>(circuit_path("mul_tree"), &config()).unwrap();
     let stats = program.statistics();
     assert_eq!(stats.multiplication_rounds, 3, "{stats:?}");
     assert_eq!(stats.multiplication_elements, 4 + 2 + 1, "{stats:?}");
@@ -40,7 +41,7 @@ fn balanced_tree_batches_each_level_into_one_round() {
 
 #[test]
 fn independent_products_batch_into_a_single_round() {
-    let program = circom_mpc_compiler::compile(circuit_path("wide_sum"), &config()).unwrap();
+    let program = circom_mpc_compiler::compile::<Fr>(circuit_path("wide_sum"), &config()).unwrap();
     let stats = program.statistics();
     assert_eq!(stats.multiplication_rounds, 1, "{stats:?}");
     assert_eq!(stats.multiplication_elements, 4, "{stats:?}");

@@ -24,9 +24,11 @@ macro_rules! witness_extension_test_plain {
                     let mut config = CompilerConfig::default();
                     config.link_library.push(libs_path());
                     config.opt_level = opt_level;
-                    let program =
-                        circom_mpc_compiler::compile(circuit_path(stringify!($name)), &config)
-                            .unwrap();
+                    let program = circom_mpc_compiler::compile::<Fr>(
+                        circuit_path(stringify!($name)),
+                        &config,
+                    )
+                    .unwrap();
 
                     assert_eq!(program.statistics().inputs, input.len());
 
@@ -61,7 +63,7 @@ fn repeated_dynamic_operands_are_safe_at_o2() {
     config.link_library.push(libs_path());
     config.opt_level = OptLevel::O2;
     let program =
-        circom_mpc_compiler::compile(circuit_path("repeated_operands_o2"), &config).unwrap();
+        circom_mpc_compiler::compile::<Fr>(circuit_path("repeated_operands_o2"), &config).unwrap();
     let inputs = program.classify_inputs(&values, |v| v);
     let witness = Vm::plain(&program).run(&inputs).unwrap().into_full();
     assert_eq!(witness[1], Fr::from(436u64));
@@ -71,7 +73,7 @@ fn run_o2_without_inputs(circuit: &str) -> Vec<Fr> {
     let mut config = CompilerConfig::default();
     config.link_library.push(libs_path());
     config.opt_level = OptLevel::O2;
-    let program = circom_mpc_compiler::compile(circuit_path(circuit), &config).unwrap();
+    let program = circom_mpc_compiler::compile::<Fr>(circuit_path(circuit), &config).unwrap();
     assert_eq!(program.statistics().inputs, 0);
     Vm::plain(&program).run(&[]).unwrap().into_full()
 }
@@ -136,7 +138,7 @@ fn folded_shifts_match_circom_semantics() {
         config.link_library.push(libs_path());
         config.opt_level = opt_level;
         let program =
-            circom_mpc_compiler::compile(circuit_path("shift_fold_test"), &config).unwrap();
+            circom_mpc_compiler::compile::<Fr>(circuit_path("shift_fold_test"), &config).unwrap();
         let inputs = program.classify_inputs(&[Fr::from(1u64)], |v| v);
         let witness = Vm::plain(&program).run(&inputs).unwrap().into_full();
         assert_eq!(&witness[1..14], &expected, "opt_level {opt_level:?}");

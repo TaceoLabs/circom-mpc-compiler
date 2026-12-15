@@ -1,5 +1,5 @@
 //! Real `n`-party Shamir execution over `mpc_net`/`mpc_core`, for any threshold `t` with
-//! `1 <= t` and `2t + 1 <= n`. `Share = ShamirPrimeFieldShare<Fr>`.
+//! `1 <= t` and `2t + 1 <= n`. `Share = ShamirPrimeFieldShare<F>`.
 //!
 //! Multiplications and the gadgets that open products consume correlated randomness pairs;
 //! gadgets that need the bits of a value decompose it with an edaBit and move every bit back into
@@ -15,7 +15,6 @@ mod fixtures;
 
 use std::num::NonZeroUsize;
 
-use ark_bn254::Fr;
 use circom_mpc_program::{BatchKind, GadgetKind, Program};
 use mpc_core::protocols::shamir::{
     self, ShamirPrimeFieldShare, ShamirState, network::ShamirNetworkExt as _,
@@ -24,21 +23,24 @@ use mpc_net::Network;
 
 use self::budget::{PerSite, ShamirBudget};
 use super::{IsZeroRevealTrace, VmDriver};
-use crate::gadgets::{self, BitPools, aliascheck, poseidon2};
+use crate::{
+    VmField,
+    gadgets::{self, BitPools, aliascheck, poseidon2},
+};
 
 /// One Shamir VM execution. The network connection and [`ShamirState`] are borrowed so callers
 /// can reuse those long-lived resources, but this driver and its pools are deliberately one-shot:
 /// [`crate::Vm::shamir`] constructs a fresh one for every run.
-pub struct ShamirDriver<'a, N: Network> {
+pub struct ShamirDriver<'a, F: VmField, N: Network> {
     /// The network connection to the other parties.
     net: &'a N,
     /// This party's Shamir protocol state.
-    state: &'a mut ShamirState<Fr>,
+    state: &'a mut ShamirState<F>,
     /// The threshold of `state`.
     threshold: NonZeroUsize,
     phase: Phase,
-    pools: BitPools,
-    poseidon2: poseidon2::ShamirPoseidon2Preprocessing,
+    pools: BitPools<F>,
+    poseidon2: poseidon2::ShamirPoseidon2Preprocessing<F>,
 }
 
 /// How far a driver is into its one run.
@@ -56,7 +58,7 @@ enum Phase {
     },
 }
 
-impl<'a, N: Network> ShamirDriver<'a, N> {
+impl<'a, N: Network, F: VmField> ShamirDriver<'a, F, N> {
     /// Derives what `program` draws from the state. Nothing is generated and no message is sent
     /// before [`VmDriver::prepare`], so the parties can first agree on what they run. The derived
     /// budget is runtime state and is not part of program serialization.
@@ -66,8 +68,8 @@ impl<'a, N: Network> ShamirDriver<'a, N> {
     /// Returns an error if the threshold of `state` is 0 or the budget can't be derived.
     pub fn new(
         net: &'a N,
-        state: &'a mut ShamirState<Fr>,
-        program: &Program,
+        state: &'a mut ShamirState<F>,
+        program: &Program<F>,
     ) -> eyre::Result<Self> {
         let threshold = gadgets::shamir_threshold(state)?;
         let budget = ShamirBudget::of(program)?;
@@ -157,8 +159,9 @@ fn disagreeing_parties(digests: &[[u8; 32]], digest: [u8; 32]) -> Vec<usize> {
         .collect()
 }
 
-impl<N: Network> VmDriver for ShamirDriver<'_, N> {
-    type Share = ShamirPrimeFieldShare<Fr>;
+impl<N: Network, F: VmField> VmDriver for ShamirDriver<'_, F, N> {
+    type Field = F;
+    type Share = ShamirPrimeFieldShare<F>;
 
     /// One reservation of correlated randomness pairs, then the edaBits, the daBits and the
     /// Poseidon2 masks. Does nothing when called again.
@@ -209,11 +212,11 @@ impl<N: Network> VmDriver for ShamirDriver<'_, N> {
         Ok(())
     }
 
-    fn promote(&mut self, value: Fr) -> Self::Share {
+    fn promote(&mut self, value: F) -> Self::Share {
         shamir::arithmetic::promote_to_trivial_share(value)
     }
 
-    fn open(&mut self, shares: &[Self::Share]) -> eyre::Result<Vec<Fr>> {
+    fn open(&mut self, shares: &[Self::Share]) -> eyre::Result<Vec<F>> {
         shamir::arithmetic::open_vec(shares, self.net, self.state)
     }
 
@@ -225,19 +228,19 @@ impl<N: Network> VmDriver for ShamirDriver<'_, N> {
         shamir::arithmetic::sub(*a, *b)
     }
 
-    fn add_sp(&mut self, a: &Self::Share, b: Fr) -> Self::Share {
+    fn add_sp(&mut self, a: &Self::Share, b: F) -> Self::Share {
         shamir::arithmetic::add_public(*a, b)
     }
 
-    fn sub_sp(&mut self, a: &Self::Share, b: Fr) -> Self::Share {
+    fn sub_sp(&mut self, a: &Self::Share, b: F) -> Self::Share {
         shamir::arithmetic::add_public(*a, -b)
     }
 
-    fn sub_ps(&mut self, a: Fr, b: &Self::Share) -> Self::Share {
+    fn sub_ps(&mut self, a: F, b: &Self::Share) -> Self::Share {
         shamir::arithmetic::add_public(shamir::arithmetic::neg(*b), a)
     }
 
-    fn mul_sp(&mut self, a: &Self::Share, b: Fr) -> Self::Share {
+    fn mul_sp(&mut self, a: &Self::Share, b: F) -> Self::Share {
         shamir::arithmetic::mul_public(*a, b)
     }
 
@@ -270,40 +273,41 @@ impl<N: Network> VmDriver for ShamirDriver<'_, N> {
         inputs: &[Self::Share],
     ) -> eyre::Result<Vec<Self::Share>> {
         let kind = BatchKind::Gadget(GadgetKind::Num2Bits { n });
-        self.ensure_prepared(PerSite::of(kind), inputs.len())?;
+        self.ensure_prepared(PerSite::of::<F>(kind), inputs.len())?;
         gadgets::num2bits::shamir_trace(n, inputs, self.net, self.state, &mut self.pools)
     }
 
     fn is_zero_traces(&mut self, inputs: &[Self::Share]) -> eyre::Result<Vec<Self::Share>> {
         let kind = BatchKind::Gadget(GadgetKind::IsZero);
-        self.ensure_prepared(PerSite::of(kind), inputs.len())?;
+        self.ensure_prepared(PerSite::of::<F>(kind), inputs.len())?;
         gadgets::iszero::shamir_trace(inputs, self.net, self.state, &mut self.pools)
     }
 
     fn is_zero_reveal_traces(
         &mut self,
         inputs: &[Self::Share],
-    ) -> eyre::Result<Vec<IsZeroRevealTrace<Self::Share>>> {
-        self.ensure_prepared(PerSite::of(BatchKind::IsZeroReveal), inputs.len())?;
+    ) -> eyre::Result<Vec<IsZeroRevealTrace<Self::Field, Self::Share>>> {
+        self.ensure_prepared(PerSite::of::<F>(BatchKind::IsZeroReveal), inputs.len())?;
         gadgets::iszero::shamir_masked_reveal_trace(inputs, self.net, self.state)
     }
 
     fn alias_check_traces(&mut self, inputs: &[Self::Share]) -> eyre::Result<Vec<Self::Share>> {
         let kind = BatchKind::Gadget(GadgetKind::AliasCheck);
-        self.ensure_prepared(PerSite::of(kind), inputs.len() / aliascheck::INPUTS)?;
+        self.ensure_prepared(PerSite::of::<F>(kind), inputs.len() / aliascheck::INPUTS)?;
         aliascheck::shamir_trace(inputs, self.net, self.state, &mut self.pools)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use ark_bn254::Fr;
     use mpc_net::local::LocalNetwork;
 
     use super::{fixtures::Step, *};
     use crate::gadgets::test_support::{self, SHAMIR_SHARINGS};
 
     /// A program that draws nothing, so a driver for it starts with empty pools and no reservation.
-    fn drawing_nothing() -> Program {
+    fn drawing_nothing() -> Program<Fr> {
         fixtures::program(Vec::new(), &[], &[])
     }
 
@@ -311,7 +315,8 @@ mod tests {
     /// own result: a failing assertion panics the party thread and fails the test.
     fn on_every_party(
         values: &[Fr],
-        f: impl Fn(&LocalNetwork, ShamirDriver<'_, LocalNetwork>, &[ShamirPrimeFieldShare<Fr>]) + Sync,
+        f: impl Fn(&LocalNetwork, ShamirDriver<'_, Fr, LocalNetwork>, &[ShamirPrimeFieldShare<Fr>])
+        + Sync,
     ) {
         let program = drawing_nothing();
         for (parties, threshold) in SHAMIR_SHARINGS {

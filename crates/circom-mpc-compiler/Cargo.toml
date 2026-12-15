@@ -18,7 +18,8 @@ path = "src/main.rs"
 required-features = ["cli"]
 
 [dependencies]
-ark-bn254.workspace = true
+ark-bls12-381 = { workspace = true, optional = true }
+ark-bn254 = { workspace = true, optional = true }
 ark-ff.workspace = true
 circom-compiler.workspace = true
 circom-constraint_generation.workspace = true
@@ -37,8 +38,11 @@ toml = { workspace = true, optional = true }
 tracing.workspace = true
 tracing-subscriber = { workspace = true, optional = true }
 
+[dev-dependencies]
+ark-bn254.workspace = true
+
 [features]
-cli = ["dep:clap", "dep:git-version", "dep:toml", "dep:tracing-subscriber"]
+cli = ["dep:ark-bls12-381", "dep:ark-bn254", "dep:clap", "dep:git-version", "dep:toml", "dep:tracing-subscriber"]
 
 [lints]
 workspace = true

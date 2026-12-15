@@ -3,6 +3,7 @@
 //! alongside the graph. The positive value cases live in `tests/proving.rs`.
 //!
 
+use ark_bn254::Fr;
 use circom_mpc_compiler::CompilerConfig;
 use circom_mpc_vm::program::Bank;
 
@@ -17,7 +18,7 @@ fn config() -> CompilerConfig {
 }
 
 fn expect_unsupported(circuit: &str) -> String {
-    match circom_mpc_compiler::compile(circuit_path(circuit), &config()) {
+    match circom_mpc_compiler::compile::<Fr>(circuit_path(circuit), &config()) {
         Ok(_) => panic!(
             "{circuit} compiled unexpectedly - if this is a genuine new capability, move it to a \
              witness-comparison test in tests/circom_ir.rs instead of deleting this assertion"
@@ -67,7 +68,7 @@ fn non_constant_bitwise_operator_is_a_typed_error() {
 /// `Vm::run` rejects.
 #[test]
 fn input_list_offsets_are_zero_based_and_public_inputs_are_classified_public() {
-    let program = circom_mpc_compiler::compile(circuit_path("multiplier2_public"), &config())
+    let program = circom_mpc_compiler::compile::<Fr>(circuit_path("multiplier2_public"), &config())
         .expect("multiplier2_public compiles");
 
     let mut signals: Vec<(String, usize, usize)> = program
@@ -101,7 +102,7 @@ fn input_list_offsets_are_zero_based_and_public_inputs_are_classified_public() {
 fn unknown_mpc_public_input_is_rejected() {
     let mut config = config();
     config.mpc_public_inputs = vec!["nonexistent".to_owned()];
-    let msg = circom_mpc_compiler::compile(circuit_path("multiplier2"), &config)
+    let msg = circom_mpc_compiler::compile::<Fr>(circuit_path("multiplier2"), &config)
         .expect_err("an unknown --mpc-public-input name must not compile")
         .to_string();
     assert!(
@@ -114,7 +115,7 @@ fn unknown_mpc_public_input_is_rejected() {
 fn known_mpc_public_input_is_accepted() {
     let mut config = config();
     config.mpc_public_inputs = vec!["a".to_owned()];
-    let program = circom_mpc_compiler::compile(circuit_path("multiplier2"), &config)
+    let program = circom_mpc_compiler::compile::<Fr>(circuit_path("multiplier2"), &config)
         .expect("`a` is an input of multiplier2");
     assert_eq!(
         program.statistics().multiplication_rounds,
@@ -137,7 +138,7 @@ fn library_gadgets_are_reported_from_their_expected_files() {
         "gadget_isequal_reveal_test",
     ] {
         let (_, substitutions) =
-            circom_mpc_compiler::compile_with_report(circuit_path(circuit), &config())
+            circom_mpc_compiler::compile_with_report::<Fr>(circuit_path(circuit), &config())
                 .unwrap_or_else(|e| panic!("{circuit} compiles: {e}"));
         assert!(!substitutions.is_empty(), "{circuit} uses gadgets");
         for substitution in substitutions {
@@ -175,7 +176,7 @@ fn library_gadgets_are_reported_from_their_expected_files() {
 /// not defined in circomlib's `bitify.circom`.
 #[test]
 fn own_template_with_a_gadget_name_is_flagged() {
-    let (_, substitutions) = circom_mpc_compiler::compile_with_report(
+    let (_, substitutions) = circom_mpc_compiler::compile_with_report::<Fr>(
         circuit_path("gadget_name_collision_test"),
         &config(),
     )
@@ -199,7 +200,7 @@ fn own_template_with_a_gadget_name_is_flagged() {
 #[test]
 fn circuit_without_gadgets_reports_no_substitution() {
     let (_, substitutions) =
-        circom_mpc_compiler::compile_with_report(circuit_path("multiplier2"), &config())
+        circom_mpc_compiler::compile_with_report::<Fr>(circuit_path("multiplier2"), &config())
             .expect("multiplier2 compiles");
     assert!(substitutions.is_empty(), "{substitutions:?}");
 }

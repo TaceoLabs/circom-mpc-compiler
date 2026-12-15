@@ -2,12 +2,10 @@
 //! needs to constrain it: `inv <-- in!=0 ? 1/in : 0`, `out <== -in*inv + 1`). See
 //! `ir::GadgetKind::IsZero`.
 
-use ark_bn254::Fr;
-use ark_ff::{Field, One, Zero};
 use mpc_core::protocols::shamir::{ShamirPrimeFieldShare, ShamirState};
 
 use super::linear::{LinearOps, Rep3Linear, ShamirLinear};
-use crate::driver::IsZeroRevealTrace;
+use crate::{VmField, driver::IsZeroRevealTrace};
 
 /// `[out, inv]`.
 ///
@@ -15,12 +13,12 @@ use crate::driver::IsZeroRevealTrace;
 ///
 /// Never panics: `x.inverse()` is only called once `x` is known non-zero.
 #[must_use]
-pub fn plain_trace(x: Fr) -> [Fr; 2] {
+pub fn plain_trace<F: VmField>(x: F) -> [F; 2] {
     if x.is_zero() {
-        [Fr::one(), Fr::zero()]
+        [F::one(), F::zero()]
     } else {
         [
-            Fr::zero(),
+            F::zero(),
             x.inverse().expect("x is non-zero, checked above"),
         ]
     }
@@ -30,7 +28,7 @@ pub fn plain_trace(x: Fr) -> [Fr; 2] {
 /// (Montgomery's trick: a single field inversion plus three multiplications per input) instead of
 /// one inversion per site; zeros are skipped, matching `plain_trace`'s `inv = 0` for `x = 0`.
 #[must_use]
-pub fn plain_trace_many(inputs: &[Fr]) -> Vec<Fr> {
+pub fn plain_trace_many<F: VmField>(inputs: &[F]) -> Vec<F> {
     let mut inverses = inputs.to_vec();
     ark_ff::batch_inversion(&mut inverses);
     inputs
@@ -38,16 +36,16 @@ pub fn plain_trace_many(inputs: &[Fr]) -> Vec<Fr> {
         .zip(inverses)
         .flat_map(|(x, inv)| {
             if x.is_zero() {
-                [Fr::one(), Fr::zero()]
+                [F::one(), F::zero()]
             } else {
-                [Fr::zero(), inv]
+                [F::zero(), inv]
             }
         })
         .collect()
 }
 
 /// `in + is_zero` of every site: what is inverted, so that a genuine zero never is.
-fn masked_inputs<L: LinearOps>(
+fn masked_inputs<F: VmField, L: LinearOps<F>>(
     ops: &L,
     inputs: &[L::Share],
     is_zero: &[L::Share],
@@ -60,7 +58,11 @@ fn masked_inputs<L: LinearOps>(
 }
 
 /// `[out, inv]` of every site: `is_zero`, and the inverse with the mask cancelled back out.
-fn site_traces<L: LinearOps>(ops: &L, is_zero: &[L::Share], invs: &[L::Share]) -> Vec<L::Share> {
+fn site_traces<F: VmField, L: LinearOps<F>>(
+    ops: &L,
+    is_zero: &[L::Share],
+    invs: &[L::Share],
+) -> Vec<L::Share> {
     let mut results = Vec::with_capacity(is_zero.len() * 2);
     for (&iz, &inv) in is_zero.iter().zip(invs) {
         results.push(iz);
@@ -80,11 +82,11 @@ fn site_traces<L: LinearOps>(ops: &L, is_zero: &[L::Share], invs: &[L::Share]) -
 /// # Errors
 ///
 /// Returns an error if any underlying computation/network round fails.
-pub fn rep3_trace<N: mpc_net::Network>(
-    inputs: &[mpc_core::protocols::rep3::Rep3PrimeFieldShare<Fr>],
+pub fn rep3_trace<F: VmField, N: mpc_net::Network>(
+    inputs: &[mpc_core::protocols::rep3::Rep3PrimeFieldShare<F>],
     net: &N,
     state: &mut mpc_core::protocols::rep3::Rep3State,
-) -> eyre::Result<Vec<mpc_core::protocols::rep3::Rep3PrimeFieldShare<Fr>>> {
+) -> eyre::Result<Vec<mpc_core::protocols::rep3::Rep3PrimeFieldShare<F>>> {
     use mpc_core::protocols::rep3::{arithmetic, binary, conversion};
 
     let bits = super::a2b_many_selector(inputs, net, state)?;
@@ -100,9 +102,9 @@ pub fn rep3_trace<N: mpc_net::Network>(
 ///
 /// Each input is multiplied by its own fresh secret arithmetic mask and the products are opened
 /// together. A non-zero product gives `inv = mask / product = 1 / input`; a zero product gives the
-/// public zero predicate. A uniformly random mask is itself zero with probability `1/|Fr|`, which
-/// can falsely classify a non-zero input, so the statistical-soundness tradeoff is restricted to
-/// BN254 here as well as in codegen and `Program::validate`.
+/// public zero predicate. A uniformly random mask is itself zero with probability `1/|F|`, which
+/// can falsely classify a non-zero input - a statistical-soundness tradeoff reviewed for fields of
+/// at least 254 bits (see `circom_mpc_program`'s `field` module).
 ///
 /// # Panics
 ///
@@ -111,11 +113,11 @@ pub fn rep3_trace<N: mpc_net::Network>(
 /// # Errors
 ///
 /// Returns an error if `inputs` is empty, or the underlying computation/network round fails.
-pub fn rep3_masked_reveal_trace<N: mpc_net::Network>(
-    inputs: &[mpc_core::protocols::rep3::Rep3PrimeFieldShare<Fr>],
+pub fn rep3_masked_reveal_trace<F: VmField, N: mpc_net::Network>(
+    inputs: &[mpc_core::protocols::rep3::Rep3PrimeFieldShare<F>],
     net: &N,
     state: &mut mpc_core::protocols::rep3::Rep3State,
-) -> eyre::Result<Vec<IsZeroRevealTrace<mpc_core::protocols::rep3::Rep3PrimeFieldShare<Fr>>>> {
+) -> eyre::Result<Vec<IsZeroRevealTrace<F, mpc_core::protocols::rep3::Rep3PrimeFieldShare<F>>>> {
     use mpc_core::{
         MpcState,
         protocols::rep3::{Rep3PrimeFieldShare, arithmetic},
@@ -130,7 +132,7 @@ pub fn rep3_masked_reveal_trace<N: mpc_net::Network>(
         .zip(opened)
         .map(|(mask, product)| {
             if product.is_zero() {
-                let is_zero = Fr::one();
+                let is_zero = F::one();
                 IsZeroRevealTrace {
                     is_zero: Rep3PrimeFieldShare::promote_from_trivial(&is_zero, state.id()),
                     inverse: Rep3PrimeFieldShare::default(),
@@ -141,7 +143,7 @@ pub fn rep3_masked_reveal_trace<N: mpc_net::Network>(
                 IsZeroRevealTrace {
                     is_zero: Rep3PrimeFieldShare::default(),
                     inverse: arithmetic::mul_public(mask, inverse),
-                    revealed: Fr::zero(),
+                    revealed: F::zero(),
                 }
             }
         })
@@ -155,12 +157,12 @@ pub fn rep3_masked_reveal_trace<N: mpc_net::Network>(
 /// # Errors
 ///
 /// Returns an error if any underlying computation/network round fails.
-pub(crate) fn shamir_trace<N: mpc_net::Network>(
-    inputs: &[ShamirPrimeFieldShare<Fr>],
+pub(crate) fn shamir_trace<F: VmField, N: mpc_net::Network>(
+    inputs: &[ShamirPrimeFieldShare<F>],
     net: &N,
-    state: &mut ShamirState<Fr>,
-    pools: &mut super::BitPools,
-) -> eyre::Result<Vec<ShamirPrimeFieldShare<Fr>>> {
+    state: &mut ShamirState<F>,
+    pools: &mut super::BitPools<F>,
+) -> eyre::Result<Vec<ShamirPrimeFieldShare<F>>> {
     use mpc_core::protocols::shamir::{arithmetic, bits};
 
     let zero_bits = bits::eq_zero_binary(inputs, &mut pools.edabits, net, state)?;
@@ -181,11 +183,11 @@ pub(crate) fn shamir_trace<N: mpc_net::Network>(
 /// # Errors
 ///
 /// Returns an error if `inputs` is empty, or the underlying computation/network round fails.
-pub(crate) fn shamir_masked_reveal_trace<N: mpc_net::Network>(
-    inputs: &[ShamirPrimeFieldShare<Fr>],
+pub(crate) fn shamir_masked_reveal_trace<F: VmField, N: mpc_net::Network>(
+    inputs: &[ShamirPrimeFieldShare<F>],
     net: &N,
-    state: &mut ShamirState<Fr>,
-) -> eyre::Result<Vec<IsZeroRevealTrace<ShamirPrimeFieldShare<Fr>>>> {
+    state: &mut ShamirState<F>,
+) -> eyre::Result<Vec<IsZeroRevealTrace<F, ShamirPrimeFieldShare<F>>>> {
     use mpc_core::protocols::shamir::arithmetic;
 
     eyre::ensure!(!inputs.is_empty(), "masked IsZero/Reveal batch is empty");
@@ -198,16 +200,16 @@ pub(crate) fn shamir_masked_reveal_trace<N: mpc_net::Network>(
         .map(|(mask, product)| {
             if product.is_zero() {
                 IsZeroRevealTrace {
-                    is_zero: arithmetic::promote_to_trivial_share(Fr::one()),
+                    is_zero: arithmetic::promote_to_trivial_share(F::one()),
                     inverse: ShamirPrimeFieldShare::default(),
-                    revealed: Fr::one(),
+                    revealed: F::one(),
                 }
             } else {
                 let inverse = product.inverse().expect("non-zero product checked above");
                 IsZeroRevealTrace {
                     is_zero: ShamirPrimeFieldShare::default(),
                     inverse: arithmetic::mul_public(mask, inverse),
-                    revealed: Fr::zero(),
+                    revealed: F::zero(),
                 }
             }
         })
@@ -217,6 +219,7 @@ pub(crate) fn shamir_masked_reveal_trace<N: mpc_net::Network>(
 #[cfg(test)]
 mod tests {
     use ark_bn254::Fr;
+    use ark_ff::{One as _, Zero as _};
     use mpc_core::protocols::rep3::conversion::A2BType;
 
     use super::*;
@@ -227,7 +230,7 @@ mod tests {
         let values = [0u64, 7, 0, 0, 1, 12345, 0].map(Fr::from);
         let expected: Vec<Fr> = values.iter().flat_map(|&x| plain_trace(x)).collect();
         assert_eq!(plain_trace_many(&values), expected);
-        assert_eq!(plain_trace_many(&[]), Vec::<Fr>::new());
+        assert_eq!(plain_trace_many::<Fr>(&[]), Vec::<Fr>::new());
     }
 
     #[test]

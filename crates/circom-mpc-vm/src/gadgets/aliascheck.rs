@@ -1,6 +1,16 @@
-//! `AliasCheck`: proves a 254-bit decomposition is the canonical (non-aliased) representative,
-//! i.e. `< p` (BN254's scalar field modulus) - `circuits/node_modules/circomlib/circuits/aliascheck.circom` wraps
-//! `CompConstant(-1)` (`circuits/node_modules/circomlib/circuits/compconstant.circom`), which itself wraps `Num2Bits(135)`.
+//! `AliasCheck`: computes circomlib's `circuits/node_modules/circomlib/circuits/aliascheck.circom`,
+//! which wraps `CompConstant(-1)` (`circuits/node_modules/circomlib/circuits/compconstant.circom`),
+//! itself wrapping `Num2Bits(135)`. It constrains its 254 input bits to be `<= p - 1` in their
+//! low 254 bits.
+//!
+//! Over BN254, whose modulus has 254 bits, that proves the decomposition is the canonical
+//! (non-aliased) representative, `< p`. circomlib hardcodes 254 bits, so over a larger field such
+//! as BLS12-381 (255 bits) it compares against only the low 254 bits of `p - 1`. That stays sound -
+//! every 254-bit value is already `< p` - but it rejects the valid inputs above that truncated
+//! bound (about 19% of the 254-bit range over BLS12-381). The gadget evaluates exactly this
+//! circuit over any field - the same witness circom computes - and the compiler warns when it
+//! substitutes `AliasCheck` over a field that is not 254 bits. `@taceo/circom-lib`'s
+//! `FieldAliasCheck` is correct over any field and needs no gadget of its own.
 //!
 //! See `ir::GadgetKind::AliasCheck` for why the 519-slot result layout below is derived
 //! directly from the real circuit's own signal numbering, and how it differs by one from a
@@ -13,11 +23,11 @@
 //! (copies of `AliasCheck`'s own 254 inputs, per circom's `==>` semantics), `[255..382] parts[0..127]`,
 //! `[382] sout`, `[383..518] num2bits.out[0..135]`, `[518] num2bits.in` (a second copy of `sout`).
 
-use ark_bn254::Fr;
-use ark_ff::{One, Zero};
+use ark_ff::BigInteger as _;
 use mpc_core::protocols::shamir::{ShamirPrimeFieldShare, ShamirState};
 
 use super::{linear::LinearOps, num2bits};
+use crate::VmField;
 
 /// The inputs of one site.
 pub(crate) const INPUTS: usize = 254;
@@ -26,31 +36,13 @@ pub(crate) const PRODUCTS: usize = INPUTS / 2;
 /// The bits the sum of one site's parts is decomposed into.
 pub(crate) const SUM_BITS: usize = 135;
 
-/// `CompConstant`'s compile-time constant bits, for `ct = -1` (i.e. `p - 1`, BN254's scalar field
-/// modulus minus one) - the same table other rep3 implementations use (`CT_BITS_MINUS_ONE`),
-/// since it's an intrinsic property of the field, not implementation-specific logic.
-#[rustfmt::skip]
-const CT_BITS_MINUS_ONE: [bool; 254] = [
-    false, false, false, false, false, false, false, false, false, false, false, false, false,
-    false, false, false, false, false, false, false, false, false, false, false, false, false,
-    false, false, true, true, true, true, true, true, false, false, true, false, false, true, true,
-    false, true, false, true, true, true, true, true, false, false, false, false, true, true, true,
-    true, true, false, false, false, false, true, false, true, false, false, false, true, false,
-    false, true, false, false, false, false, true, true, true, false, true, false, false, true,
-    true, true, false, true, true, false, false, true, true, true, true, false, false, false,
-    false, true, false, false, true, false, false, false, false, true, false, true, true, true,
-    true, true, false, false, true, true, false, false, false, false, false, true, false, true,
-    false, false, true, false, true, true, true, false, true, false, false, false, false, true,
-    true, false, true, false, true, false, false, false, false, false, false, true, true, false,
-    false, false, false, false, false, true, false, true, true, false, true, true, false, true,
-    true, false, true, false, false, false, true, false, false, false, false, false, true, false,
-    true, false, false, false, false, true, true, true, false, true, true, false, false, true,
-    false, true, false, false, false, false, false, false, false, true, false, true, true, false,
-    false, false, true, true, false, false, true, false, false, false, false, true, true, true,
-    false, true, false, false, true, true, true, false, false, true, true, true, false, false,
-    true, false, false, false, true, false, false, true, true, false, false, false, false, false,
-    true, true,
-];
+/// `CompConstant`'s compile-time constant bits for `ct = -1`: the low [`INPUTS`] bits of `p - 1`
+/// for `F`'s modulus `p`, least significant first - exactly what the circuit's `(ct >> i) & 1`
+/// reads, so the gadget evaluates the same circuit over any field.
+fn ct_bits_minus_one<F: VmField>() -> [bool; INPUTS] {
+    let p_minus_one = (-F::one()).into_bigint();
+    std::array::from_fn(|i| p_minus_one.get_bit(i))
+}
 
 /// The 519-slot result trace for one `AliasCheck` site, given its 254 inputs (`in[0..254]`).
 ///
@@ -58,18 +50,18 @@ const CT_BITS_MINUS_ONE: [bool; 254] = [
 ///
 /// Panics if `input.len() != 254`.
 #[must_use]
-pub fn plain_trace(input: &[Fr]) -> Vec<Fr> {
+pub fn plain_trace<F: VmField>(input: &[F]) -> Vec<F> {
     assert_eq!(
         input.len(),
         254,
         "AliasCheck input must be 254 field elements"
     );
-    let ct_bits = &CT_BITS_MINUS_ONE;
+    let ct_bits = ct_bits_minus_one::<F>();
 
-    let mut b = Fr::from(u128::MAX);
-    let mut a = Fr::one();
-    let mut e = Fr::one();
-    let mut sum = Fr::zero();
+    let mut b = F::from(u128::MAX);
+    let mut a = F::one();
+    let mut e = F::one();
+    let mut sum = F::zero();
     let mut parts = Vec::with_capacity(PRODUCTS);
 
     for i in 0..PRODUCTS {
@@ -106,21 +98,22 @@ pub fn plain_trace(input: &[Fr]) -> Vec<Fr> {
 
 /// Appends the [`PRODUCTS`] `parts` of one site to `parts` and returns their sum, from its 254
 /// inputs and the products `in[2i] * in[2i + 1]`. Linear in both, so one implementation serves
-/// every protocol.
-fn linear_parts<L: LinearOps>(
+/// every protocol. `ct_bits` is [`ct_bits_minus_one`], computed once by the caller.
+fn linear_parts<F: VmField, L: LinearOps<F>>(
     ops: &L,
+    ct_bits: &[bool; INPUTS],
     site: &[L::Share],
     products: &[L::Share],
     parts: &mut Vec<L::Share>,
 ) -> L::Share {
-    let mut b = Fr::from(u128::MAX);
-    let mut a = Fr::one();
-    let mut e = Fr::one();
+    let mut b = F::from(u128::MAX);
+    let mut a = F::one();
+    let mut e = F::one();
     let mut sum = ops.zero();
     for (i, &smsb_times_slsb) in products.iter().enumerate() {
         let lo = i * 2;
         let hi = lo + 1;
-        let (low_bit, high_bit) = (CT_BITS_MINUS_ONE[lo], CT_BITS_MINUS_ONE[hi]);
+        let (low_bit, high_bit) = (ct_bits[lo], ct_bits[hi]);
         let (low_sig, high_sig) = (site[lo], site[hi]);
         let part = match (high_bit, low_bit) {
             (false, false) => ops.add(
@@ -168,18 +161,19 @@ fn pair_operands<S: Copy>(inputs: &[S]) -> (Vec<S>, Vec<S>) {
 }
 
 /// Every site's parts, one site after the other, and every site's sum.
-fn all_linear_parts<L: LinearOps>(
+fn all_linear_parts<F: VmField, L: LinearOps<F>>(
     ops: &L,
     inputs: &[L::Share],
     products: &[L::Share],
 ) -> (Vec<L::Share>, Vec<L::Share>) {
+    let ct_bits = ct_bits_minus_one::<F>();
     let mut parts = Vec::with_capacity(products.len());
     let sums = inputs
         .as_chunks::<INPUTS>()
         .0
         .iter()
         .zip(products.as_chunks::<PRODUCTS>().0)
-        .map(|(site, products)| linear_parts(ops, site, products, &mut parts))
+        .map(|(site, products)| linear_parts(ops, &ct_bits, site, products, &mut parts))
         .collect();
     (parts, sums)
 }
@@ -198,11 +192,11 @@ fn all_linear_parts<L: LinearOps>(
 ///
 /// Returns an error if `inputs` is empty or its length isn't a multiple of 254, or if any
 /// underlying network round fails.
-pub fn rep3_trace<N: mpc_net::Network>(
-    inputs: &[mpc_core::protocols::rep3::Rep3PrimeFieldShare<Fr>],
+pub fn rep3_trace<F: VmField, N: mpc_net::Network>(
+    inputs: &[mpc_core::protocols::rep3::Rep3PrimeFieldShare<F>],
     net: &N,
     state: &mut mpc_core::protocols::rep3::Rep3State,
-) -> eyre::Result<Vec<mpc_core::protocols::rep3::Rep3PrimeFieldShare<Fr>>> {
+) -> eyre::Result<Vec<mpc_core::protocols::rep3::Rep3PrimeFieldShare<F>>> {
     use mpc_core::{
         protocols::rep3::{arithmetic, conversion},
         uint::FieldUint,
@@ -224,7 +218,7 @@ pub fn rep3_trace<N: mpc_net::Network>(
     let mut all_bit_shares = Vec::with_capacity(sums.len() * SUM_BITS);
     for a_bits in &a2b {
         all_bit_shares.extend(
-            (0..SUM_BITS).map(|i| (a_bits >> i).and_mask(&<Fr as FieldUint>::Uint::from(1u64))),
+            (0..SUM_BITS).map(|i| (a_bits >> i).and_mask(&<F as FieldUint>::Uint::from(1u64))),
         );
     }
     let bits = conversion::bit_inject_many(&all_bit_shares, net, state)?;
@@ -260,12 +254,12 @@ fn site_traces<S: Copy>(inputs: &[S], parts: &[S], sums: &[S], bits: &[S]) -> Ve
 ///
 /// Returns an error if `inputs` is empty or its length isn't a multiple of 254, or if any
 /// underlying network round fails.
-pub(crate) fn shamir_trace<N: mpc_net::Network>(
-    inputs: &[ShamirPrimeFieldShare<Fr>],
+pub(crate) fn shamir_trace<F: VmField, N: mpc_net::Network>(
+    inputs: &[ShamirPrimeFieldShare<F>],
     net: &N,
-    state: &mut ShamirState<Fr>,
-    pools: &mut super::BitPools,
-) -> eyre::Result<Vec<ShamirPrimeFieldShare<Fr>>> {
+    state: &mut ShamirState<F>,
+    pools: &mut super::BitPools<F>,
+) -> eyre::Result<Vec<ShamirPrimeFieldShare<F>>> {
     use mpc_core::protocols::shamir::arithmetic;
 
     eyre::ensure!(
@@ -287,6 +281,52 @@ mod tests {
 
     use super::*;
     use crate::gadgets::test_support::run3_with_a2b;
+
+    #[test]
+    fn ct_bits_are_the_bits_of_p_minus_one() {
+        /// BN254's `p - 1` bits as other rep3 implementations hardcode them (`CT_BITS_MINUS_ONE`).
+        #[rustfmt::skip]
+        const BN254_CT_BITS_MINUS_ONE: [bool; 254] = [
+            false, false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, true, true, true, true, true, true, false, false, true, false, false, true, true,
+            false, true, false, true, true, true, true, true, false, false, false, false, true, true, true,
+            true, true, false, false, false, false, true, false, true, false, false, false, true, false,
+            false, true, false, false, false, false, true, true, true, false, true, false, false, true,
+            true, true, false, true, true, false, false, true, true, true, true, false, false, false,
+            false, true, false, false, true, false, false, false, false, true, false, true, true, true,
+            true, true, false, false, true, true, false, false, false, false, false, true, false, true,
+            false, false, true, false, true, true, true, false, true, false, false, false, false, true,
+            true, false, true, false, true, false, false, false, false, false, false, true, true, false,
+            false, false, false, false, false, true, false, true, true, false, true, true, false, true,
+            true, false, true, false, false, false, true, false, false, false, false, false, true, false,
+            true, false, false, false, false, true, true, true, false, true, true, false, false, true,
+            false, true, false, false, false, false, false, false, false, true, false, true, true, false,
+            false, false, true, true, false, false, true, false, false, false, false, true, true, true,
+            false, true, false, false, true, true, true, false, false, true, true, true, false, false,
+            true, false, false, false, true, false, false, true, true, false, false, false, false, false,
+            true, true,
+        ];
+
+        assert_eq!(ct_bits_minus_one::<Fr>(), BN254_CT_BITS_MINUS_ONE);
+    }
+
+    /// Over BLS12-381 (`2^254 < p < 2^255`) circomlib's check accepts exactly the 254-bit values
+    /// up to `(p - 1) mod 2^254 = p - 1 - 2^254`, and rejects the valid ones above it.
+    #[test]
+    fn bls12_381_accepts_up_to_the_truncated_bound() {
+        use ark_bls12_381::Fr;
+        use ark_ff::{Field as _, One as _, Zero as _};
+
+        let bound = -Fr::one() - Fr::from(2u64).pow([254]);
+        let out = |x: Fr| plain_trace(&num2bits::plain_trace(x, 254))[0];
+        assert_eq!(out(bound), Fr::zero(), "the bound itself is accepted");
+        assert_eq!(
+            out(bound + Fr::one()),
+            Fr::one(),
+            "one above the bound is rejected"
+        );
+    }
 
     #[test]
     fn rep3_agrees_with_plain_across_two_sites() {

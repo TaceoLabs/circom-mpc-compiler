@@ -5,8 +5,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use ark_bn254::Fr;
-use ark_ff::{PrimeField, Zero};
+use ark_ff::PrimeField;
 use circom_compiler::{
     circuit_design::template::TemplateCode,
     intermediate_representation::ir_interface::{
@@ -14,6 +13,7 @@ use circom_compiler::{
         LocationRule, OperatorType, SizeOption, StoreBucket, ValueBucket, ValueType,
     },
 };
+use circom_mpc_program::CircomField;
 use eyre::Result;
 use num_bigint::BigUint;
 use rustc_hash::FxHashMap;
@@ -27,7 +27,7 @@ pub(crate) fn to_u64(x: usize) -> u64 {
     u64::try_from(x).expect("fits into u64")
 }
 
-pub(crate) fn to_usize(c: Fr) -> usize {
+pub(crate) fn to_usize<F: PrimeField>(c: F) -> usize {
     let big_int: BigUint = c.into_bigint().into();
     usize::try_from(big_int).expect("field element does not fit into usize")
 }
@@ -41,15 +41,15 @@ pub(crate) fn to_usize(c: Fr) -> usize {
 /// - [`TemplateOp::SubCmpInput`] / [`TemplateOp::SubCmpOutput`]: a port of a *local* subcomponent
 ///   instance, addressed by that instance's index within this template.
 #[derive(Clone)]
-pub(crate) enum TemplateOp {
+pub(crate) enum TemplateOp<F> {
     LocalSignal(usize),
     LocalSignalWrite(usize),
     SubCmpInput { sub_cmp: usize, port: usize },
     SubCmpOutput { sub_cmp: usize, port: usize },
-    Real(Op),
+    Real(Op<F>),
 }
 
-impl TemplateOp {
+impl<F: PrimeField> TemplateOp<F> {
     fn arity(&self) -> usize {
         match self {
             TemplateOp::LocalSignal(_) | TemplateOp::SubCmpOutput { .. } => 0,
@@ -65,18 +65,18 @@ impl TemplateOp {
 }
 
 #[derive(Clone)]
-pub(crate) struct TemplateNode {
-    pub(crate) op: TemplateOp,
+pub(crate) struct TemplateNode<F> {
+    pub(crate) op: TemplateOp<F>,
     pub(crate) inputs: Vec<ValueId>,
 }
 
 /// One instantiation of a subcomponent inside a template: which template it is, and at what
 /// signal offset in the enclosing circuit's flat signal space it lives.
 #[derive(Clone)]
-pub(crate) enum SubGraphInstance {
+pub(crate) enum SubGraphInstance<F> {
     /// A regular subcomponent, to be recursively inlined by `frontend/inline.rs`.
     Compiled {
-        template: TemplateGraph,
+        template: TemplateGraph<F>,
         signal_offset: usize,
     },
     /// A recognized gadget template: its body is never compiled - `frontend/inline.rs` turns this
@@ -108,19 +108,19 @@ pub(crate) struct GadgetInstance {
 /// subcomponent instantiated by this template's body, in creation order — matching the
 /// `sub_cmp` index used by [`TemplateOp::SubCmpInput`] / [`TemplateOp::SubCmpOutput`].
 #[derive(Clone)]
-pub(crate) struct TemplateGraph {
-    pub(crate) nodes: Vec<TemplateNode>,
-    pub(crate) sub_graphs: Vec<SubGraphInstance>,
+pub(crate) struct TemplateGraph<F> {
+    pub(crate) nodes: Vec<TemplateNode<F>>,
+    pub(crate) sub_graphs: Vec<SubGraphInstance<F>>,
 }
 
-pub(crate) struct GraphCompiler<'a> {
-    pub(crate) nodes: Vec<TemplateNode>,
+pub(crate) struct GraphCompiler<'a, F> {
+    pub(crate) nodes: Vec<TemplateNode<F>>,
     pub(crate) var_to_value: FxHashMap<usize, ValueId>,
-    pub(crate) sub_graphs: Vec<SubGraphInstance>,
+    pub(crate) sub_graphs: Vec<SubGraphInstance<F>>,
     pub(crate) code: TemplateCode,
     pub(crate) templates: &'a mut HashMap<String, TemplateCode>,
-    pub(crate) compiled_graphs: &'a mut FxHashMap<String, TemplateGraph>,
-    pub(crate) constant_table: &'a [Fr],
+    pub(crate) compiled_graphs: &'a mut FxHashMap<String, TemplateGraph<F>>,
+    pub(crate) constant_table: &'a [F],
     /// Every template header's total flat signal count (own signals + everything transitively
     /// instantiated), keyed the same way `templates` is - see
     /// `frontend/mod.rs::compute_signal_spans`. Only consulted for recognized gadget templates, to
@@ -134,12 +134,12 @@ pub(crate) struct GraphCompiler<'a> {
     pub(crate) substituted: &'a mut BTreeSet<(String, String)>,
 }
 
-impl<'a> GraphCompiler<'a> {
+impl<'a, F: CircomField> GraphCompiler<'a, F> {
     pub(crate) fn new(
         code: TemplateCode,
         templates: &'a mut HashMap<String, TemplateCode>,
-        compiled_graphs: &'a mut FxHashMap<String, TemplateGraph>,
-        constant_table: &'a [Fr],
+        compiled_graphs: &'a mut FxHashMap<String, TemplateGraph<F>>,
+        constant_table: &'a [F],
         gadget_spans: &'a FxHashMap<String, usize>,
         precomputed_gadgets: bool,
         substituted: &'a mut BTreeSet<(String, String)>,
@@ -158,14 +158,14 @@ impl<'a> GraphCompiler<'a> {
         }
     }
 
-    pub(crate) fn push(&mut self, op: TemplateOp, inputs: Vec<ValueId>) -> ValueId {
+    pub(crate) fn push(&mut self, op: TemplateOp<F>, inputs: Vec<ValueId>) -> ValueId {
         debug_assert_eq!(inputs.len(), op.arity(), "template node arity mismatch");
         let id = ValueId::new(self.nodes.len());
         self.nodes.push(TemplateNode { op, inputs });
         id
     }
 
-    pub(crate) fn push_constant_value(&mut self, constant: Fr) -> ValueId {
+    pub(crate) fn push_constant_value(&mut self, constant: F) -> ValueId {
         self.push(TemplateOp::Real(Op::Constant(constant)), vec![])
     }
 
@@ -329,7 +329,7 @@ impl<'a> GraphCompiler<'a> {
     fn push_instances(
         &mut self,
         create_cmp_bucket: &CreateCmpBucket,
-        mut make: impl FnMut(usize) -> SubGraphInstance,
+        mut make: impl FnMut(usize) -> SubGraphInstance<F>,
     ) {
         let mut offset = create_cmp_bucket.signal_offset;
         let offset_jump = create_cmp_bucket.signal_offset_jump;
@@ -379,47 +379,13 @@ impl<'a> GraphCompiler<'a> {
         // own `GraphCompiler`. Poseidon2 is the only gadget this compiler allows to be
         // host-precomputed. `precomputed_gadgets: false` (`CompilerConfig`) disables recognizing
         // the wrapper at all, so the site compiles as an ordinary driver-serviced Poseidon2.
-        let precomputed =
-            self.precomputed_gadgets && self.code.name == "TACEO_PRECOMPUTATION_Poseidon2";
+        let precomputed = self.precomputed_gadgets
+            && matches!(
+                self.code.name.as_str(),
+                "TACEO_PRECOMPUTATION_Poseidon2" | "TACEO_PRECOMPUTATION_Poseidon2Bls12381"
+            );
 
-        // Matched by name only; the body is ignored. Every match is recorded in `substituted`
-        // and reported (with a warning for unexpected source files) by
-        // `gadget_substitution::report` - see the README's "Gadget substitution". Keep this list
-        // in sync with `gadget_substitution::GADGET_TEMPLATES`.
-        let kind = match template_code.name.as_str() {
-            "Poseidon2" => {
-                eyre::ensure!(num_inputs == num_outputs, "non-canonical Poseidon2 shape");
-                Some(GadgetKind::Poseidon2 {
-                    t: circom_mpc_program::Poseidon2Width::new(num_inputs)?,
-                })
-            }
-            "Num2Bits" => {
-                eyre::ensure!(num_inputs == 1, "non-canonical Num2Bits shape");
-                Some(GadgetKind::Num2Bits { n: num_outputs })
-            }
-            "IsZero" => {
-                eyre::ensure!(
-                    num_inputs == 1 && num_outputs == 1,
-                    "non-canonical IsZero shape"
-                );
-                Some(GadgetKind::IsZero)
-            }
-            "AliasCheck" => {
-                eyre::ensure!(
-                    num_inputs == 254 && num_outputs == 0,
-                    "non-canonical AliasCheck shape"
-                );
-                Some(GadgetKind::AliasCheck)
-            }
-            "TACEO_REVEAL" => {
-                eyre::ensure!(
-                    num_inputs == num_outputs,
-                    "TACEO_REVEAL input/output counts differ"
-                );
-                Some(GadgetKind::Reveal { n: num_inputs })
-            }
-            _ => None,
-        };
+        let kind = recognize_gadget(&template_code.name, num_inputs, num_outputs)?;
 
         if let Some(kind) = kind {
             if precomputed {
@@ -431,14 +397,50 @@ impl<'a> GraphCompiler<'a> {
                 );
             }
 
-            self.substituted
+            let first = self
+                .substituted
                 .insert((template_code.name.clone(), format!("{kind:?}")));
+            if first && kind == GadgetKind::AliasCheck && F::MODULUS_BIT_SIZE != 254 {
+                // The gadget runs exactly what circomlib's circuit computes over `F`. That circuit
+                // hardcodes 254 bits and compares against the low 254 bits of `p - 1`: over a
+                // larger field every 254-bit input is already `< p`, but the check rejects valid
+                // ones above that truncated bound, and values of 254 bits or more cannot be
+                // decomposed at all.
+                tracing::warn!(
+                    "circomlib's AliasCheck assumes a 254-bit field, but `{}` has {} bits: it \
+                     only accepts inputs up to the low 254 bits of p - 1, so witness generation \
+                     fails for some valid field elements. Use `@taceo/circom-lib`'s \
+                     `FieldAliasCheck` or `FieldNum2Bits_strict` (`field_bitify.circom`) instead",
+                    F::CIRCOM_PRIME,
+                    F::MODULUS_BIT_SIZE
+                );
+            }
 
             let span = *self
                 .gadget_spans
                 .get(&header)
                 .unwrap_or_else(|| panic!("no signal-span entry for gadget template `{header}`"));
-            let num_intermediates = span - num_inputs - num_outputs;
+            // The gadget's VM implementation writes a fixed number of result slots, so the
+            // template's signal layout must match it exactly. Gadgets are matched by name only, so
+            // a same-named template with another result count - most likely an older library - is
+            // rejected here with an actionable error rather than panicking later in `inline.rs`.
+            // Signal order is not checked: a mismatch there fails at proof verification.
+            let expected = kind.expected_results();
+            let results = span - num_inputs;
+            let hint = match kind {
+                GadgetKind::Poseidon2 { .. } => {
+                    ". The Poseidon2 gadget needs the template layout of `@taceo/circom-lib` \
+                     0.10.0 or later; upgrade the library if the circuit uses an older one"
+                }
+                _ => "",
+            };
+            eyre::ensure!(
+                results == expected,
+                "template `{}` has {results} result signals, but the built-in {kind:?} gadget it \
+                 is replaced by writes {expected}{hint}",
+                template_code.name,
+            );
+            let num_intermediates = results - num_outputs;
 
             self.push_instances(create_cmp_bucket, |signal_offset| {
                 SubGraphInstance::Gadget(GadgetInstance {
@@ -497,7 +499,7 @@ impl<'a> GraphCompiler<'a> {
     /// iteration - unroll.rs just never rewrites it to a literal `Op::Constant` node the way it
     /// does for the one variable it tracks explicitly - so without this fold it looked
     /// indistinguishable from a real non-constant value.
-    fn eval_constant_node(&self, value_id: ValueId) -> Option<Fr> {
+    fn eval_constant_node(&self, value_id: ValueId) -> Option<F> {
         let node = &self.nodes[value_id.index()];
         match &node.op {
             TemplateOp::Real(Op::Constant(c)) => Some(*c),
@@ -788,7 +790,7 @@ impl<'a> GraphCompiler<'a> {
     ///
     /// Shares [`Self::eval_constant_node`] with address computation, which needs the identical
     /// capability for `arr[N-1-i]`-style indexing.
-    fn eval_constant_operand(&mut self, inst: &Instruction) -> Option<Fr> {
+    fn eval_constant_operand(&mut self, inst: &Instruction) -> Option<F> {
         let value_id = self.expect_value(inst).ok()?;
         self.eval_constant_node(value_id)
     }
@@ -829,7 +831,7 @@ impl<'a> GraphCompiler<'a> {
         }
     }
 
-    pub(crate) fn parse(mut self) -> Result<TemplateGraph> {
+    pub(crate) fn parse(mut self) -> Result<TemplateGraph<F>> {
         tracing::debug!("parsing {}", self.code.header);
         let body = std::mem::take(&mut self.code.body);
         for inst in &body {
@@ -843,3 +845,51 @@ impl<'a> GraphCompiler<'a> {
 }
 
 // loop unrolling lives in `super::unroll` as an `impl` block on `GraphCompiler`.
+
+/// The built-in gadget a template named `name` with this shape is replaced by, if any.
+fn recognize_gadget(
+    name: &str,
+    num_inputs: usize,
+    num_outputs: usize,
+) -> Result<Option<GadgetKind>> {
+    // Matched by name only; the body is ignored. Every match is recorded in `substituted`
+    // and reported (with a warning for unexpected source files) by
+    // `gadget_substitution::report` - see the README's "Gadget substitution". Keep this list
+    // in sync with `gadget_substitution::GADGET_TEMPLATES`.
+    let kind = match name {
+        // The same layout for both fields; the gadget takes the constants from the field.
+        "Poseidon2" | "Poseidon2Bls12381" => {
+            eyre::ensure!(num_inputs == num_outputs, "non-canonical Poseidon2 shape");
+            Some(GadgetKind::Poseidon2 {
+                t: circom_mpc_program::Poseidon2Width::new(num_inputs)?,
+            })
+        }
+        "Num2Bits" => {
+            eyre::ensure!(num_inputs == 1, "non-canonical Num2Bits shape");
+            Some(GadgetKind::Num2Bits { n: num_outputs })
+        }
+        "IsZero" => {
+            eyre::ensure!(
+                num_inputs == 1 && num_outputs == 1,
+                "non-canonical IsZero shape"
+            );
+            Some(GadgetKind::IsZero)
+        }
+        "AliasCheck" => {
+            eyre::ensure!(
+                num_inputs == 254 && num_outputs == 0,
+                "non-canonical AliasCheck shape"
+            );
+            Some(GadgetKind::AliasCheck)
+        }
+        "TACEO_REVEAL" => {
+            eyre::ensure!(
+                num_inputs == num_outputs,
+                "TACEO_REVEAL input/output counts differ"
+            );
+            Some(GadgetKind::Reveal { n: num_inputs })
+        }
+        _ => None,
+    };
+    Ok(kind)
+}

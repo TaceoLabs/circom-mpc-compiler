@@ -4,21 +4,19 @@
 //! operation - constants, inputs, batched MPC rounds, gadget sites, and the final signal
 //! witness sources.
 
-use ark_bn254::Fr;
-
 use crate::{BatchIdx, GadgetKind, InputIdx, Poseidon2Width, ResultSlot, RoundIdx, Slot};
 
 /// Poseidon2 widths every gadget and the VM's batch-shape validation support (`t` in the
 /// permutation's state size).
-pub const POSEIDON2_SUPPORTED_WIDTHS: [usize; 5] = [2, 3, 4, 8, 16];
+pub const POSEIDON2_SUPPORTED_WIDTHS: [usize; 6] = [2, 3, 4, 8, 12, 16];
 
 /// Which physical slot bank a value lives in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bank {
-    /// Every party holds the cleartext value directly as [`Fr`].
+    /// Every party holds the cleartext value directly as a field element.
     Public,
-    /// A valid share any op may consume - [`Fr`] in `circom_mpc_vm::driver::plain::PlainDriver`,
-    /// `Rep3PrimeFieldShare<Fr>` in the rep3 driver.
+    /// A valid share any op may consume - the field element itself in
+    /// `circom_mpc_vm::driver::plain::PlainDriver`, `Rep3PrimeFieldShare<F>` in the rep3 driver.
     Shared,
     /// A post-`MulLocal`, pre-reshare additive-3 sharing. Only ever an operand of [`Opcode::Reshare`]
     /// - codegen rejects any graph where a `Local` value reaches anything else.
@@ -284,11 +282,14 @@ pub struct SlotCounts {
 /// A compiled circuit: the instruction stream plus every side table `Vm::run` needs to
 /// execute it against a `circom_mpc_vm::driver::VmDriver`. Produced by the compiler crate's
 /// `codegen::compile`, serializable via [`Program::write`]/[`Program::read`].
+///
+/// Generic over the circuit's prime field `F`, the type of its constants. Everything else - the
+/// instruction stream and the side tables - is field-independent.
 #[derive(Debug, Clone)]
-pub struct Program {
+pub struct Program<F = crate::DefaultField> {
     pub(crate) instructions: Vec<Instruction>,
     /// Preloaded into `Public`-bank slots `0..constants.len()` at init - no const opcode.
-    pub(crate) constants: Vec<Fr>,
+    pub(crate) constants: Vec<F>,
     /// One entry per circuit input (`len == num_inputs`), in flat signal order - `Bank::Local`
     /// never appears. An input whose `Op::Input` node didn't survive `gc` (dead, never read) has
     /// no corresponding entry here; its domain still appears in this table so a caller can tell
@@ -321,11 +322,11 @@ pub struct Program {
 /// [`Program`]'s fields, laid bare for construction (by the compiler crate's `codegen::compile`)
 /// and for tests that need to build or mutate a program without going through codegen.
 #[derive(Debug, Clone)]
-pub struct ProgramParts {
+pub struct ProgramParts<F> {
     /// See [`Program::instructions`].
     pub instructions: Vec<Instruction>,
     /// See [`Program::constants`].
-    pub constants: Vec<Fr>,
+    pub constants: Vec<F>,
     /// See [`Program::input_domains`].
     pub input_domains: Vec<Bank>,
     /// See [`Program::inputs`].
@@ -400,7 +401,7 @@ pub struct ProgramStatistics {
     pub precomputed_batches: usize,
 }
 
-impl Program {
+impl<F> Program<F> {
     /// Builds a `Program` from its raw parts - the constructor `codegen::compile` and
     /// [`Program::read`] use, and the escape hatch tests use to build or mutate a program without
     /// going through codegen. Every `Program` is valid by construction: `Vm::run` relies on the
@@ -410,7 +411,7 @@ impl Program {
     ///
     /// Returns an error describing the first inconsistency found - an out-of-range slot, a
     /// malformed side table, or a reference to a missing round/gadget batch.
-    pub fn new(parts: ProgramParts) -> eyre::Result<Self> {
+    pub fn new(parts: ProgramParts<F>) -> eyre::Result<Self> {
         let program = Self {
             instructions: parts.instructions,
             constants: parts.constants,
@@ -433,7 +434,7 @@ impl Program {
     /// The inverse of [`Program::new`] - unwraps a program back into its mutable parts, e.g. to
     /// build a deliberately malformed program for a [`Program::new`] negative test.
     #[must_use]
-    pub fn into_parts(self) -> ProgramParts {
+    pub fn into_parts(self) -> ProgramParts<F> {
         ProgramParts {
             instructions: self.instructions,
             constants: self.constants,
@@ -459,7 +460,7 @@ impl Program {
 
     /// Constants preloaded into `Public`-bank slots at init.
     #[must_use]
-    pub fn constants(&self) -> &[Fr] {
+    pub fn constants(&self) -> &[F] {
         &self.constants
     }
 
@@ -986,12 +987,14 @@ impl Program {
 
 #[cfg(test)]
 mod tests {
+    use ark_bn254::Fr;
+
     use super::*;
     use crate::Poseidon2Width;
 
     /// A minimal program with one Poseidon2 gadget batch, for validation tests that
     /// don't need a real circuit.
-    fn poseidon_budget_program(bank: Bank, sites: usize, executions: usize) -> Program {
+    fn poseidon_budget_program(bank: Bank, sites: usize, executions: usize) -> Program<Fr> {
         let t = Poseidon2Width::new(3).expect("3 is a supported width");
         let input_slots = (0..sites * t.get())
             .map(|_| SiteInput {
@@ -1039,7 +1042,7 @@ mod tests {
         assert!(err.to_string().contains("reserved constant one"), "{err}");
     }
 
-    fn with_input_signals(signals: &[(&str, usize, usize)]) -> eyre::Result<Program> {
+    fn with_input_signals(signals: &[(&str, usize, usize)]) -> eyre::Result<Program<Fr>> {
         let mut parts = poseidon_budget_program(Bank::Public, 1, 1).into_parts();
         parts.num_inputs = 3;
         parts.input_domains = vec![Bank::Public; 3];

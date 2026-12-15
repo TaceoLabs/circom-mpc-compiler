@@ -16,11 +16,11 @@ mod unroll;
 
 use std::collections::{BTreeSet, HashMap};
 
-use ark_bn254::Fr;
-use ark_ff::{BigInteger, PrimeField};
+use ark_ff::BigInteger;
 use build::GraphCompiler;
 use circom_compiler::compiler_interface::{Circuit as CircomCircuit, CompilationFlags, VCP};
 use circom_constraint_generation::BuildConfig;
+use circom_mpc_program::CircomField;
 use circom_program_structure::{error_definition::Report, program_archive::ProgramArchive};
 use circom_type_analysis::check_types;
 use eyre::Result;
@@ -60,8 +60,11 @@ fn compute_signal_spans(vcp: &VCP) -> FxHashMap<String, usize> {
         .collect()
 }
 
-fn get_program_archive(file: String, config: &CompilerConfig) -> Result<ProgramArchive> {
-    let field = Fr::MODULUS;
+fn get_program_archive<F: CircomField>(
+    file: String,
+    config: &CompilerConfig,
+) -> Result<ProgramArchive> {
+    let field = F::MODULUS;
     let field_dig = circom_compiler::num_bigint::BigInt::from_bytes_be(
         circom_compiler::num_bigint::Sign::Plus,
         field.to_bytes_be().as_slice(),
@@ -93,7 +96,7 @@ fn get_program_archive(file: String, config: &CompilerConfig) -> Result<ProgramA
     }
 }
 
-fn build_circuit(
+fn build_circuit<F: CircomField>(
     program_archive: ProgramArchive,
     config: &CompilerConfig,
 ) -> Result<(CircomCircuit, FxHashMap<String, usize>)> {
@@ -109,10 +112,18 @@ fn build_circuit(
         flag_verbose: config.verbose,
         flag_old_heuristics: false,
         inspect_constraints: config.inspect,
-        prime: "bn128".to_owned(),
+        prime: F::CIRCOM_PRIME.to_owned(),
     };
+    // circom prints its reports itself and returns none of them.
     let (_, vcp) = circom_constraint_generation::build_circuit(program_archive, build_config)
-        .map_err(|()| eyre::eyre!("cannot build vcp"))?;
+        .map_err(|()| {
+            eyre::eyre!(
+                "circom could not instantiate the circuit over `{}`; see its report above. A \
+                 failed `assert` there can mean a template for another field, such as \
+                 `@taceo/circom-lib`'s `Poseidon2` (BN254) or `Poseidon2Bls12381` (BLS12-381)",
+                F::CIRCOM_PRIME
+            )
+        })?;
     let signal_spans = compute_signal_spans(&vcp);
 
     let flags = CompilationFlags {
@@ -129,23 +140,22 @@ fn build_circuit(
 
 /// Parses `file` all the way down to a flat (but not yet garbage-collected) [`ir::Graph`], along
 /// with every template that was replaced by a built-in gadget.
-pub(crate) fn build_graph(
+pub(crate) fn build_graph<F: CircomField>(
     file: String,
     config: &CompilerConfig,
-) -> Result<(ir::Graph, Vec<GadgetSubstitution>)> {
-    let program_archive = get_program_archive(file, config)?;
+) -> Result<(ir::Graph<F>, Vec<GadgetSubstitution>)> {
+    let program_archive = get_program_archive::<F>(file, config)?;
     let gadget_files = gadget_substitution::defining_files(&program_archive);
     let public_inputs = program_archive.public_inputs.clone();
     let mpc_public_inputs = config.mpc_public_inputs.clone();
-    let (mut circuit, signal_spans) = build_circuit(program_archive, config)?;
+    let (mut circuit, signal_spans) = build_circuit::<F>(program_archive, config)?;
     let constant_table = circuit
         .c_producer
         .get_field_constant_list()
         .iter()
-        .map(|s| s.parse::<Fr>())
+        .map(|s| s.parse::<F>())
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|()| eyre::eyre!("cannot parse string in constant list"))?;
-
+        .map_err(|_| eyre::eyre!("cannot parse string in constant list"))?;
     let mut templates = std::mem::take(&mut circuit.templates)
         .into_iter()
         .map(|t| (t.header.clone(), t))
