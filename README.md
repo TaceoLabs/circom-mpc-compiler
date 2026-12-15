@@ -77,8 +77,11 @@ Compilation statistics (instructions, inputs, witness, slots, rounds, gadgets) a
   Set `CIRCOM` if it is not the one on `PATH`.
 - `snarkjs` on `PATH`.
 
-It downloads and verifies the power-14 Perpetual Powers of Tau file into a temporary directory and
-deletes it on exit.
+It generates keys for both BN254 (`kats/proving/`) and BLS12-381 (`kats/proving/bls12_381/`); set
+`FIELDS=bn254` or `FIELDS=bls12_381` for one. For BN254 it downloads and verifies the power-14
+Perpetual Powers of Tau file. BLS12-381 has no published equivalent, so it generates a throwaway
+power-14 transcript locally, which is only fit for test keys. Both go into a temporary directory
+that is deleted on exit.
 
 Run `just` to list all recipes. Those used in CI:
 

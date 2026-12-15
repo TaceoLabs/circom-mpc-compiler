@@ -1,5 +1,6 @@
 pragma circom 2.2.2;
 
+// Compile with `--prime bn128`.
 include "@taceo/circom-lib/circuits/poseidon2.circom";
 
 // Wrapped so the gadget is a subcomponent: the compiler only cuts gadget sites at
