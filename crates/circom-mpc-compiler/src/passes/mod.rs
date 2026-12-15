@@ -7,6 +7,7 @@ mod dead_code;
 // pub(crate), not private: `vm::codegen` reuses `mpc::domain` and `mpc::gadget_schedule`.
 pub(crate) mod mpc;
 
+use ark_ff::PrimeField;
 use serde::{Deserialize, Serialize};
 
 use crate::ir::Graph;
@@ -28,20 +29,20 @@ pub enum OptLevel {
 }
 
 /// One pass: runs once over the graph, returns whether it changed anything.
-type PassFn = fn(&mut Graph) -> bool;
+type PassFn<F> = fn(&mut Graph<F>) -> bool;
 
 /// Drives the classical passes to a fixpoint (bounded, so an oscillating pass cannot hang the
 /// compiler), then runs the MPC lowering pipeline once, unconditionally - lowering is the
 /// compiler's actual output, not an optimization to converge on.
-pub(crate) struct PassManager {
-    optimize: Vec<(&'static str, PassFn)>,
-    lower: Vec<(&'static str, PassFn)>,
+pub(crate) struct PassManager<F> {
+    optimize: Vec<(&'static str, PassFn<F>)>,
+    lower: Vec<(&'static str, PassFn<F>)>,
     max_iterations: usize,
 }
 
-impl PassManager {
+impl<F: PrimeField> PassManager<F> {
     pub(crate) fn for_opt_level(opt: OptLevel) -> Self {
-        let mut optimize: Vec<(&'static str, PassFn)> = vec![("dead_code", dead_code::run)];
+        let mut optimize: Vec<(&'static str, PassFn<F>)> = vec![("dead_code", dead_code::run)];
         if opt >= OptLevel::O1 {
             optimize.push(("const_fold", const_fold::run));
         }
@@ -56,7 +57,7 @@ impl PassManager {
     }
 
     /// Runs the classical passes to a fixpoint, then the MPC lowering pipeline once.
-    pub(crate) fn run(&mut self, graph: &mut Graph) {
+    pub(crate) fn run(&mut self, graph: &mut Graph<F>) {
         for _ in 0..self.max_iterations {
             let mut changed = false;
             for (name, pass) in &self.optimize {

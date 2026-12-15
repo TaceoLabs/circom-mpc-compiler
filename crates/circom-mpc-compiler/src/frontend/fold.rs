@@ -9,8 +9,7 @@
 
 use std::cmp::Ordering;
 
-use ark_bn254::Fr;
-use ark_ff::{BigInteger, Field, PrimeField};
+use ark_ff::{BigInteger, PrimeField};
 use circom_compiler::intermediate_representation::ir_interface::{OperatorType, SizeOption};
 use num_bigint::BigUint;
 use num_traits::Zero as _;
@@ -18,7 +17,7 @@ use num_traits::Zero as _;
 /// Field elements as an unsigned big integer, matching circom's own semantics for `\`, `<<`, `>>`,
 /// `|`, `&`, `^` (which all operate on the canonical integer representative, not the field element
 /// as such).
-fn to_bigint(f: Fr) -> BigUint {
+fn to_bigint<F: PrimeField>(f: F) -> BigUint {
     f.into()
 }
 
@@ -33,11 +32,11 @@ enum ShiftDir {
 ///
 /// - A shift amount `k > floor(p / 2)` is a *negative* shift and reverses direction by `p - k`
 ///   (so `x << -1 == x >> 1`).
-/// - A left shift keeps only the low `Fr::MODULUS_BIT_SIZE` (254) bits, then reduces mod p.
+/// - A left shift keeps only the low `F::MODULUS_BIT_SIZE` bits, then reduces mod p.
 /// - Shifting by at least 254 bits in either direction gives 0.
-fn circom_shift(lhs: Fr, rhs: Fr, dir: ShiftDir) -> Fr {
-    let bits = Fr::MODULUS_BIT_SIZE as usize;
-    let modulus = BigUint::from_bytes_le(&Fr::MODULUS.to_bytes_le());
+fn circom_shift<F: PrimeField>(lhs: F, rhs: F, dir: ShiftDir) -> F {
+    let bits = F::MODULUS_BIT_SIZE as usize;
+    let modulus = BigUint::from_bytes_le(&F::MODULUS.to_bytes_le());
     let shift = to_bigint(rhs);
     let (amount, dir) = if shift > (&modulus >> 1usize) {
         let flipped = match dir {
@@ -50,15 +49,15 @@ fn circom_shift(lhs: Fr, rhs: Fr, dir: ShiftDir) -> Fr {
     };
     let amount = match usize::try_from(&amount) {
         Ok(amount) if amount < bits => amount,
-        _ => return Fr::zero(),
+        _ => return F::zero(),
     };
     let val = to_bigint(lhs);
     match dir {
         ShiftDir::Left => {
             let mask = (BigUint::from(1u8) << bits) - BigUint::from(1u8);
-            Fr::from(((val << amount) & mask) % modulus)
+            F::from(((val << amount) & mask) % modulus)
         }
-        ShiftDir::Right => Fr::from(val >> amount),
+        ShiftDir::Right => F::from(val >> amount),
     }
 }
 
@@ -68,7 +67,7 @@ fn circom_shift(lhs: Fr, rhs: Fr, dir: ShiftDir) -> Fr {
 ///
 /// Returns `None` if `op` has no compile-time-constant arithmetic semantics here (comparisons,
 /// booleans, `Mod`, ...).
-pub(super) fn fold_binary(op: &OperatorType, lhs: Fr, rhs: Fr) -> Option<Fr> {
+pub(super) fn fold_binary<F: PrimeField>(op: &OperatorType, lhs: F, rhs: F) -> Option<F> {
     match op {
         OperatorType::Add => Some(lhs + rhs),
         OperatorType::Sub => Some(lhs - rhs),
@@ -77,14 +76,14 @@ pub(super) fn fold_binary(op: &OperatorType, lhs: Fr, rhs: Fr) -> Option<Fr> {
         OperatorType::IntDiv => {
             let lhs = to_bigint(lhs);
             let rhs = to_bigint(rhs);
-            (!rhs.is_zero()).then(|| Fr::from(lhs / rhs))
+            (!rhs.is_zero()).then(|| F::from(lhs / rhs))
         }
         OperatorType::Pow => Some(lhs.pow(rhs.into_bigint())),
         OperatorType::ShiftL => Some(circom_shift(lhs, rhs, ShiftDir::Left)),
         OperatorType::ShiftR => Some(circom_shift(lhs, rhs, ShiftDir::Right)),
-        OperatorType::BitOr => Some(Fr::from(to_bigint(lhs) | to_bigint(rhs))),
-        OperatorType::BitAnd => Some(Fr::from(to_bigint(lhs) & to_bigint(rhs))),
-        OperatorType::BitXor => Some(Fr::from(to_bigint(lhs) ^ to_bigint(rhs))),
+        OperatorType::BitOr => Some(F::from(to_bigint(lhs) | to_bigint(rhs))),
+        OperatorType::BitAnd => Some(F::from(to_bigint(lhs) & to_bigint(rhs))),
+        OperatorType::BitXor => Some(F::from(to_bigint(lhs) ^ to_bigint(rhs))),
         _ => None,
     }
 }
@@ -92,10 +91,10 @@ pub(super) fn fold_binary(op: &OperatorType, lhs: Fr, rhs: Fr) -> Option<Fr> {
 /// Orders canonical field representatives the way circom orders them: values from
 /// `floor(p / 2) + 1` through `p - 1` represent negative integers and therefore precede the
 /// non-negative half. Within either half, the canonical representatives retain their usual order.
-fn circom_cmp(lhs: Fr, rhs: Fr) -> Ordering {
+fn circom_cmp<F: PrimeField>(lhs: F, rhs: F) -> Ordering {
     let lhs = to_bigint(lhs);
     let rhs = to_bigint(rhs);
-    let modulus = BigUint::from_bytes_le(&Fr::MODULUS.to_bytes_le());
+    let modulus = BigUint::from_bytes_le(&F::MODULUS.to_bytes_le());
     let negative_threshold = (modulus >> 1usize) + BigUint::from(1u8);
     match (lhs >= negative_threshold, rhs >= negative_threshold) {
         (true, false) => Ordering::Less,
@@ -116,7 +115,7 @@ fn circom_cmp(lhs: Fr, rhs: Fr) -> Ordering {
 ///
 /// Ordering uses circom's signed field convention: canonical representatives at or above
 /// `floor(p / 2) + 1` denote negative integers.
-pub(super) fn fold_condition(op: &OperatorType, lhs: Fr, rhs: Fr) -> Option<bool> {
+pub(super) fn fold_condition<F: PrimeField>(op: &OperatorType, lhs: F, rhs: F) -> Option<bool> {
     match op {
         // `Eq(n)`'s payload is an array length: `n == Single(1)` is the scalar comparison circom
         // emits for `a == b` on single signals/vars. A wider compare is a genuine element-wise
@@ -135,7 +134,7 @@ pub(super) fn fold_condition(op: &OperatorType, lhs: Fr, rhs: Fr) -> Option<bool
 }
 
 /// The unary counterpart of [`fold_condition`], for `if (!x)`.
-pub(super) fn fold_unary_condition(op: &OperatorType, operand: Fr) -> Option<bool> {
+pub(super) fn fold_unary_condition<F: PrimeField>(op: &OperatorType, operand: F) -> Option<bool> {
     match op {
         OperatorType::BoolNot => Some(operand.is_zero()),
         _ => None,
@@ -145,6 +144,9 @@ pub(super) fn fold_unary_condition(op: &OperatorType, operand: Fr) -> Option<boo
 #[cfg(test)]
 mod tests {
     use std::str::FromStr as _;
+
+    use ark_bn254::Fr;
+    use ark_ff::Field as _;
 
     use super::*;
 

@@ -2,20 +2,21 @@
 //! `out[i] = (in >> i) & 1` (`circuits/node_modules/circomlib/circuits/bitify.circom`). No intermediates: `n` outputs, and
 //! nothing else - see `ir::GadgetKind::Num2Bits`.
 
-use ark_bn254::Fr;
-use ark_ff::{BigInteger, One, PrimeField, Zero};
+use ark_ff::BigInteger as _;
 use mpc_core::protocols::shamir::{ShamirPrimeFieldShare, ShamirState};
+
+use crate::VmField;
 
 /// `x`'s canonical representative, as `n` bits, least-significant first.
 #[must_use]
-pub fn plain_trace(x: Fr, n: usize) -> Vec<Fr> {
+pub fn plain_trace<F: VmField>(x: F, n: usize) -> Vec<F> {
     let bigint = x.into_bigint();
     (0..n)
         .map(|i| {
             if bigint.get_bit(i) {
-                Fr::one()
+                F::one()
             } else {
-                Fr::zero()
+                F::zero()
             }
         })
         .collect()
@@ -28,18 +29,18 @@ pub fn plain_trace(x: Fr, n: usize) -> Vec<Fr> {
 /// # Errors
 ///
 /// Returns an error if any underlying computation/network round fails.
-pub fn rep3_trace<N: mpc_net::Network>(
+pub fn rep3_trace<F: VmField, N: mpc_net::Network>(
     n: usize,
-    inputs: &[mpc_core::protocols::rep3::Rep3PrimeFieldShare<Fr>],
+    inputs: &[mpc_core::protocols::rep3::Rep3PrimeFieldShare<F>],
     net: &N,
     state: &mut mpc_core::protocols::rep3::Rep3State,
-) -> eyre::Result<Vec<mpc_core::protocols::rep3::Rep3PrimeFieldShare<Fr>>> {
+) -> eyre::Result<Vec<mpc_core::protocols::rep3::Rep3PrimeFieldShare<F>>> {
     use mpc_core::{protocols::rep3::conversion, uint::FieldUint};
 
     let a2b = super::a2b_many_selector(inputs, net, state)?;
     let mut all_bits = Vec::with_capacity(inputs.len() * n);
     for a2b in &a2b {
-        all_bits.extend((0..n).map(|i| (a2b >> i).and_mask(&<Fr as FieldUint>::Uint::from(1u64))));
+        all_bits.extend((0..n).map(|i| (a2b >> i).and_mask(&<F as FieldUint>::Uint::from(1u64))));
     }
     conversion::bit_inject_many(&all_bits, net, state)
 }
@@ -51,14 +52,14 @@ pub fn rep3_trace<N: mpc_net::Network>(
 /// # Errors
 ///
 /// Returns an error if any underlying computation/network round fails.
-pub(crate) fn shamir_trace<N: mpc_net::Network>(
+pub(crate) fn shamir_trace<F: VmField, N: mpc_net::Network>(
     n: usize,
-    inputs: &[ShamirPrimeFieldShare<Fr>],
+    inputs: &[ShamirPrimeFieldShare<F>],
     net: &N,
-    state: &mut ShamirState<Fr>,
-    pools: &mut super::BitPools,
-) -> eyre::Result<Vec<ShamirPrimeFieldShare<Fr>>> {
-    let decomposed = decomposed_width(n);
+    state: &mut ShamirState<F>,
+    pools: &mut super::BitPools<F>,
+) -> eyre::Result<Vec<ShamirPrimeFieldShare<F>>> {
+    let decomposed = decomposed_width::<F>(n);
     if decomposed == 0 {
         return Ok(Vec::new());
     }
@@ -74,13 +75,14 @@ pub(crate) fn shamir_trace<N: mpc_net::Network>(
 }
 
 /// How many of the `n` output bits can be nonzero: the width of the field.
-pub(crate) fn decomposed_width(n: usize) -> usize {
-    n.min(usize::try_from(Fr::MODULUS_BIT_SIZE).expect("the modulus bit size fits in usize"))
+pub(crate) fn decomposed_width<F: VmField>(n: usize) -> usize {
+    n.min(usize::try_from(F::MODULUS_BIT_SIZE).expect("the modulus bit size fits in usize"))
 }
 
 #[cfg(test)]
 mod tests {
     use ark_bn254::Fr;
+    use ark_ff::One as _;
     use mpc_core::protocols::rep3::conversion::A2BType;
 
     use super::*;

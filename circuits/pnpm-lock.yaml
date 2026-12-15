@@ -176,8 +176,8 @@ importers:
   .:
     dependencies:
       '@taceo/circom-lib':
-        specifier: ^0.9.0
-        version: 0.9.0(circomlib@2.0.5)
+        specifier: ^0.10.0
+        version: 0.10.0(circomlib@2.0.5)
       circomlib:
         specifier: 2.0.5
         version: 2.0.5
@@ -193,8 +193,8 @@ packages:
   '@iden3/binfileutils@0.0.12':
     resolution: {integrity: sha512-naAmzuDufRIcoNfQ1d99d7hGHufLA3wZSibtr4dMe6ZeiOPV1KwOZWTJ1YVz4HbaWlpDuzVU72dS4ATQS4PXBQ==}
 
-  '@taceo/circom-lib@0.9.0':
-    resolution: {integrity: sha512-VpC9S9gAH+88zNQAsH8vf2+6mjLJB4F8iU5moof8Fgzve7kQwHhcTKztQSxxYtNr9qYaYRg7Yc8leE2PttZiVA==}
+  '@taceo/circom-lib@0.10.0':
+    resolution: {integrity: sha512-LzfWsm0g0qBM8BNZ118viuQatYWeqldylsFxnq8o1uHD1Z7Ig3xCvgzn8M2f359TwQZYmV2XYUONxJ1wN/GwIg==}
     peerDependencies:
       circomlib: ^2.0.5
 
@@ -341,7 +341,7 @@ snapshots:
       fastfile: 0.0.20
       ffjavascript: 0.3.1
 
-  '@taceo/circom-lib@0.9.0(circomlib@2.0.5)':
+  '@taceo/circom-lib@0.10.0(circomlib@2.0.5)':
     dependencies:
       circomlib: 2.0.5
 

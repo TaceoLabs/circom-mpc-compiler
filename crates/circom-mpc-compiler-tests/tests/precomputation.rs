@@ -17,7 +17,7 @@ use common::{circuit_path, libs_path};
 
 /// Wraps every value as `InputValue::Secret` - the all-shared case most of this file's tests
 /// exercise; the mixed-domain case gets its own test below.
-fn secret(values: &[Fr]) -> Vec<InputValue<Fr>> {
+fn secret(values: &[Fr]) -> Vec<InputValue<Fr, Fr>> {
     values.iter().copied().map(InputValue::Secret).collect()
 }
 
@@ -29,9 +29,11 @@ fn config() -> CompilerConfig {
 
 #[test]
 fn precomputed_poseidon2_site_is_its_own_batch() {
-    let program =
-        circom_mpc_compiler::compile(circuit_path("precomputation_poseidon2_test"), &config())
-            .unwrap();
+    let program = circom_mpc_compiler::compile::<Fr>(
+        circuit_path("precomputation_poseidon2_test"),
+        &config(),
+    )
+    .unwrap();
     assert_eq!(program.statistics().gadget_batches, 1);
     assert_eq!(program.statistics().precomputed_batches, 1);
     let batches = program.precomputed_batches();
@@ -50,7 +52,7 @@ fn precomputed_poseidon2_site_is_its_own_batch() {
 /// never share a driver call with one the driver still has to service.
 #[test]
 fn mixed_precomputed_and_gadget_sites_never_share_a_batch() {
-    let program = circom_mpc_compiler::compile(
+    let program = circom_mpc_compiler::compile::<Fr>(
         circuit_path("precomputation_mixed_poseidon2_test"),
         &config(),
     )
@@ -74,10 +76,13 @@ fn mixed_precomputed_and_gadget_sites_never_share_a_batch() {
 #[test]
 fn precomputed_poseidon2_matches_the_gadget_twin() {
     let gadget_program =
-        circom_mpc_compiler::compile(circuit_path("gadget_poseidon2_test"), &config()).unwrap();
-    let precomputed_program =
-        circom_mpc_compiler::compile(circuit_path("precomputation_poseidon2_test"), &config())
+        circom_mpc_compiler::compile::<Fr>(circuit_path("gadget_poseidon2_test"), &config())
             .unwrap();
+    let precomputed_program = circom_mpc_compiler::compile::<Fr>(
+        circuit_path("precomputation_poseidon2_test"),
+        &config(),
+    )
+    .unwrap();
 
     let values = [Fr::from(1u64), Fr::from(2u64), Fr::from(3u64)];
     let expected = {
@@ -102,14 +107,16 @@ fn precomputed_poseidon2_matches_the_gadget_twin() {
 /// its inputs into, and the resulting witness must match the driver-serviced twin.
 #[test]
 fn precomputed_poseidon2_with_a_mixed_public_and_shared_input_matches_the_gadget_twin() {
-    let gadget_program = circom_mpc_compiler::compile(
+    let gadget_program = circom_mpc_compiler::compile::<Fr>(
         circuit_path("gadget_poseidon2_mixed_domain_test"),
         &config(),
     )
     .unwrap();
-    let precomputed_program =
-        circom_mpc_compiler::compile(circuit_path("precomputation_mixed_domain_test"), &config())
-            .unwrap();
+    let precomputed_program = circom_mpc_compiler::compile::<Fr>(
+        circuit_path("precomputation_mixed_domain_test"),
+        &config(),
+    )
+    .unwrap();
 
     let values = [Fr::from(1u64), Fr::from(2u64), Fr::from(3u64)];
     let expected = {
@@ -135,9 +142,11 @@ fn precomputed_poseidon2_with_a_mixed_public_and_shared_input_matches_the_gadget
 
 #[test]
 fn vm_run_errors_on_a_program_with_precomputed_batches() {
-    let program =
-        circom_mpc_compiler::compile(circuit_path("precomputation_poseidon2_test"), &config())
-            .unwrap();
+    let program = circom_mpc_compiler::compile::<Fr>(
+        circuit_path("precomputation_poseidon2_test"),
+        &config(),
+    )
+    .unwrap();
     let values = [Fr::from(1u64), Fr::from(2u64), Fr::from(3u64)];
     let inputs = program.classify_inputs(&values, |v| v);
     let err = Vm::plain(&program).run(&inputs).unwrap_err();
@@ -149,9 +158,11 @@ fn vm_run_errors_on_a_program_with_precomputed_batches() {
 
 #[test]
 fn wrong_site_count_is_rejected() {
-    let program =
-        circom_mpc_compiler::compile(circuit_path("precomputation_poseidon2_test"), &config())
-            .unwrap();
+    let program = circom_mpc_compiler::compile::<Fr>(
+        circuit_path("precomputation_poseidon2_test"),
+        &config(),
+    )
+    .unwrap();
     let values = [Fr::from(1u64), Fr::from(2u64), Fr::from(3u64)];
     let inputs = program.classify_inputs(&values, |v| v);
     let mut precomputation = GadgetPrecomputation::new();
@@ -167,9 +178,11 @@ fn wrong_site_count_is_rejected() {
 
 #[test]
 fn short_intermediate_is_rejected() {
-    let program =
-        circom_mpc_compiler::compile(circuit_path("precomputation_poseidon2_test"), &config())
-            .unwrap();
+    let program = circom_mpc_compiler::compile::<Fr>(
+        circuit_path("precomputation_poseidon2_test"),
+        &config(),
+    )
+    .unwrap();
     let values = [Fr::from(1u64), Fr::from(2u64), Fr::from(3u64)];
     let inputs = program.classify_inputs(&values, |v| v);
     let mut precomputation = GadgetPrecomputation::new();
@@ -187,9 +200,11 @@ fn short_intermediate_is_rejected() {
 
 #[test]
 fn leftover_precomputation_after_the_run_is_rejected() {
-    let program =
-        circom_mpc_compiler::compile(circuit_path("precomputation_poseidon2_test"), &config())
-            .unwrap();
+    let program = circom_mpc_compiler::compile::<Fr>(
+        circuit_path("precomputation_poseidon2_test"),
+        &config(),
+    )
+    .unwrap();
     let values = [Fr::from(1u64), Fr::from(2u64), Fr::from(3u64)];
     let inputs = program.classify_inputs(&values, |v| v);
     let mut precomputation = GadgetPrecomputation::new();
@@ -206,16 +221,18 @@ fn leftover_precomputation_after_the_run_is_rejected() {
 fn an_all_public_precomputed_site_falls_back_to_an_ordinary_gadget() {
     // Nothing for the host to precompute, so the wrapper is ignored rather than rejected - the
     // site compiles exactly as if it had called `Poseidon2` directly.
-    let program =
-        circom_mpc_compiler::compile(circuit_path("precomputation_all_public_test"), &config())
-            .unwrap();
+    let program = circom_mpc_compiler::compile::<Fr>(
+        circuit_path("precomputation_all_public_test"),
+        &config(),
+    )
+    .unwrap();
     assert_eq!(program.statistics().precomputed_batches, 0);
     assert!(program.precomputed_batches().is_empty());
 }
 
 #[test]
 fn a_wrapper_kind_mismatch_is_rejected_at_compile_time() {
-    let err = circom_mpc_compiler::compile(
+    let err = circom_mpc_compiler::compile::<Fr>(
         circuit_path("precomputation_wrapper_mismatch_test"),
         &config(),
     )
@@ -226,7 +243,8 @@ fn a_wrapper_kind_mismatch_is_rejected_at_compile_time() {
 #[test]
 fn batch_kind_precomputed_poseidon2_is_never_used_for_a_gadget_site() {
     let program =
-        circom_mpc_compiler::compile(circuit_path("gadget_poseidon2_test"), &config()).unwrap();
+        circom_mpc_compiler::compile::<Fr>(circuit_path("gadget_poseidon2_test"), &config())
+            .unwrap();
     assert_eq!(program.statistics().precomputed_batches, 0);
     // `precomputed_batches()` walks `BatchKind::PrecomputedPoseidon2` specifically - confirm the
     // ordinary driver-serviced path never produces one.

@@ -1,0 +1,2 @@
+minimumReleaseAgeExclude:
+  - '@taceo/circom-lib@0.10.0'

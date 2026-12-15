@@ -35,8 +35,9 @@ fn wrappers() -> Vec<&'static str> {
 /// `Arity4CMux`.
 #[test]
 fn unrecognized_gadget_compiles_its_body() {
-    let program = circom_mpc_compiler::compile(circuit_path("unsupported_gadget_test"), &config())
-        .expect("an unrecognized gadget must compile its body");
+    let program =
+        circom_mpc_compiler::compile::<Fr>(circuit_path("unsupported_gadget_test"), &config())
+            .expect("an unrecognized gadget must compile its body");
     assert_eq!(
         program.statistics().gadget_sites,
         0,
@@ -57,7 +58,7 @@ fn extract_mode_runs_end_to_end_through_the_plain_driver() {
     // completion. This is a smoke test only (all-zero inputs) - see tests/proving.rs's prove+verify
     // tests for a real value comparison.
     for circuit in wrappers() {
-        let program = circom_mpc_compiler::compile(circuit_path(circuit), &config())
+        let program = circom_mpc_compiler::compile::<Fr>(circuit_path(circuit), &config())
             .unwrap_or_else(|e| panic!("{circuit}: {e}"));
         let values = vec![Fr::from(0u64); program.statistics().inputs];
         let inputs = program.classify_inputs(&values, |v| v);
@@ -76,7 +77,7 @@ fn extract_mode_runs_end_to_end_through_the_plain_driver() {
 #[test]
 fn chained_same_kind_sites_are_staged_into_separate_batches() {
     let program =
-        circom_mpc_compiler::compile(circuit_path("gadget_staged_test"), &config()).unwrap();
+        circom_mpc_compiler::compile::<Fr>(circuit_path("gadget_staged_test"), &config()).unwrap();
     let stats = program.statistics();
     assert_eq!(stats.gadget_sites, 2);
     assert_eq!(
@@ -97,7 +98,7 @@ fn chained_same_kind_sites_are_staged_into_separate_batches() {
 #[test]
 fn independent_same_kind_sites_share_one_batch() {
     let program =
-        circom_mpc_compiler::compile(circuit_path("gadget_iszero_test"), &config()).unwrap();
+        circom_mpc_compiler::compile::<Fr>(circuit_path("gadget_iszero_test"), &config()).unwrap();
     let stats = program.statistics();
     assert_eq!(stats.gadget_sites, 1);
     assert_eq!(stats.gadget_batches, 1);
@@ -106,7 +107,8 @@ fn independent_same_kind_sites_share_one_batch() {
 #[test]
 fn num2bits_zero_returns_an_empty_trace_without_panicking() {
     let program =
-        circom_mpc_compiler::compile(circuit_path("gadget_num2bits_zero_test"), &config()).unwrap();
+        circom_mpc_compiler::compile::<Fr>(circuit_path("gadget_num2bits_zero_test"), &config())
+            .unwrap();
     let values = [Fr::from(0u64)];
     let inputs = program.classify_inputs(&values, |v| v);
     let witness = Vm::plain(&program).run(&inputs).unwrap().into_full();
@@ -117,7 +119,8 @@ fn num2bits_zero_returns_an_empty_trace_without_panicking() {
 fn all_public_gadgets_stay_public_through_downstream_multiplication() {
     let mut cfg = config();
     cfg.opt_level = circom_mpc_compiler::OptLevel::O2;
-    let program = circom_mpc_compiler::compile(circuit_path("gadget_public_test"), &cfg).unwrap();
+    let program =
+        circom_mpc_compiler::compile::<Fr>(circuit_path("gadget_public_test"), &cfg).unwrap();
     let stats = program.statistics();
     assert_eq!(stats.multiplication_rounds, 0, "{stats:?}");
     assert_eq!(stats.multiplication_elements, 0, "{stats:?}");

@@ -5,6 +5,7 @@
 //! circuit. `precomputed` is part of the key so a host-supplied site never coalesces with one the
 //! driver still has to service.
 
+use ark_ff::PrimeField;
 use rustc_hash::FxHashMap;
 
 use super::{domain::Domain, level};
@@ -58,7 +59,7 @@ struct ScheduleIndex {
 }
 
 impl ScheduleIndex {
-    fn new(graph: &Graph) -> Self {
+    fn new<F: PrimeField>(graph: &Graph<F>) -> Self {
         let nodes = graph.nodes();
         let mut site_node = vec![usize::MAX; graph.gadget_sites().len()];
         let mut first_reader = vec![nodes.len(); graph.gadget_sites().len()];
@@ -94,13 +95,20 @@ impl ScheduleIndex {
     }
 }
 
-pub(crate) fn plan_gadget_batches(graph: &Graph, domains: &[Domain]) -> Vec<ScheduledBatch> {
+pub(crate) fn plan_gadget_batches<F: PrimeField>(
+    graph: &Graph<F>,
+    domains: &[Domain],
+) -> Vec<ScheduledBatch> {
     let index = ScheduleIndex::new(graph);
     let plans = plan_plain_batches(graph, domains, &index);
     fuse_zero_test_reveals(graph, plans, &index)
 }
 
-fn plan_plain_batches(graph: &Graph, domains: &[Domain], index: &ScheduleIndex) -> Vec<BatchPlan> {
+fn plan_plain_batches<F: PrimeField>(
+    graph: &Graph<F>,
+    domains: &[Domain],
+    index: &ScheduleIndex,
+) -> Vec<BatchPlan> {
     let sites = graph.gadget_sites();
     if sites.is_empty() {
         return Vec::new();
@@ -154,8 +162,8 @@ fn plan_plain_batches(graph: &Graph, domains: &[Domain], index: &ScheduleIndex) 
     plans
 }
 
-fn match_fusion_site(
-    nodes: &[crate::ir::Node],
+fn match_fusion_site<F: PrimeField>(
+    nodes: &[crate::ir::Node<F>],
     index: &ScheduleIndex,
     site_plan: &[usize],
     reveal_site: usize,
@@ -191,8 +199,8 @@ fn match_fusion_site(
     ))
 }
 
-fn match_fusion_batch(
-    graph: &Graph,
+fn match_fusion_batch<F: PrimeField>(
+    graph: &Graph<F>,
     plan: &BatchPlan,
     index: &ScheduleIndex,
     site_plan: &[usize],
@@ -212,8 +220,8 @@ fn match_fusion_batch(
 }
 
 /// Replaces complete, aligned `IsZero` and `Reveal(1)` batches with the VM shortcut.
-fn fuse_zero_test_reveals(
-    graph: &Graph,
+fn fuse_zero_test_reveals<F: PrimeField>(
+    graph: &Graph<F>,
     plans: Vec<BatchPlan>,
     index: &ScheduleIndex,
 ) -> Vec<ScheduledBatch> {

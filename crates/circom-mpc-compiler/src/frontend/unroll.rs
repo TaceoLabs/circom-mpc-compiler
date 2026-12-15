@@ -1,11 +1,11 @@
 //! Loop unrolling: circom loops with a statically known trip count are fully unrolled during
 //! per-template lowering.
 
-use ark_bn254::Fr;
 use ark_ff::PrimeField;
 use circom_compiler::intermediate_representation::ir_interface::{
     AddressType, Instruction, LocationRule, LoopBucket, OperatorType,
 };
+use circom_mpc_program::CircomField;
 use eyre::Result;
 
 use super::build::{GraphCompiler, to_u64};
@@ -16,7 +16,7 @@ enum Step {
     Down(usize),
 }
 
-impl GraphCompiler<'_> {
+impl<F: CircomField> GraphCompiler<'_, F> {
     fn get_step_size(&self, inst: &Instruction) -> Result<(usize, Step)> {
         // must be a top level store
         let (var_index, compute_inst) = if let Instruction::Store(store_bucket) = inst {
@@ -108,7 +108,7 @@ impl GraphCompiler<'_> {
         if let Some(value) = terminal {
             self.add_induction_variable_node(var_index, value);
         } else if let (Some(value), Step::Down(step)) = (round_trips.last().copied(), step) {
-            let value = Fr::from(to_u64(value)) - Fr::from(to_u64(step));
+            let value = F::from(to_u64(value)) - F::from(to_u64(step));
             let node = self.push_constant_value(value);
             self.var_to_value.insert(var_index, node);
         }
@@ -116,8 +116,8 @@ impl GraphCompiler<'_> {
     }
 
     pub(crate) fn add_induction_variable_node(&mut self, var_index: usize, induction_var: usize) {
-        let induction_var = <Fr as PrimeField>::BigInt::from(to_u64(induction_var));
-        let constant = Fr::from(induction_var);
+        let induction_var = <F as PrimeField>::BigInt::from(to_u64(induction_var));
+        let constant = F::from(induction_var);
         let value = self.push_constant_value(constant);
         self.var_to_value.insert(var_index, value);
     }
@@ -158,7 +158,11 @@ fn induction_values(op: &OperatorType, lhs: usize, rhs: usize, step: Step) -> Re
     Ok(values)
 }
 
-fn stores_variable(inst: &Instruction, var_index: usize, compiler: &GraphCompiler<'_>) -> bool {
+fn stores_variable<F: CircomField>(
+    inst: &Instruction,
+    var_index: usize,
+    compiler: &GraphCompiler<'_, F>,
+) -> bool {
     matches!(inst, Instruction::Store(store) if matches!(store.dest_address_type, AddressType::Variable)
         && matches!(&store.dest, LocationRule::Indexed { location, .. } if compiler.get_constant_value(location) == var_index))
 }

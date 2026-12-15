@@ -7,9 +7,11 @@
 //! pruning, every dead result slot would stay bound into `outputs`, survive every later pass,
 //! reserve a real codegen slot, and be copied around by `Vm::run`.
 
+use ark_ff::PrimeField;
+
 use crate::ir::Graph;
 
-pub(super) fn run(graph: &mut Graph) -> bool {
+pub(super) fn run<F: PrimeField>(graph: &mut Graph<F>) -> bool {
     // Hand-built graphs (pass unit tests, codegen tests) pass an empty `signal_to_witness`.
     // Pruning against an empty witness would delete every output, so skip the pruning there.
     let mut changed = false;

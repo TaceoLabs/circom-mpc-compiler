@@ -9,10 +9,12 @@
 
 use std::ops::Range;
 
+use ark_ff::PrimeField;
+
 use super::{domain::compute_domains, level};
 use crate::ir::{Graph, Node, Op, RoundId, ValueId};
 
-pub(crate) fn run(graph: &mut Graph) -> bool {
+pub(crate) fn run<F: PrimeField>(graph: &mut Graph<F>) -> bool {
     let nodes = graph.nodes();
     if nodes.is_empty() {
         return false;
@@ -53,7 +55,7 @@ pub(crate) fn run(graph: &mut Graph) -> bool {
 
     let old_len = nodes.len();
     let mut remap: Vec<Option<ValueId>> = vec![None; old_len];
-    let mut new_nodes: Vec<Node> = Vec::with_capacity(old_len);
+    let mut new_nodes: Vec<Node<F>> = Vec::with_capacity(old_len);
 
     for unit in units {
         if let Op::Round(round_id) = &nodes[unit.start].op {
@@ -83,12 +85,12 @@ pub(crate) fn run(graph: &mut Graph) -> bool {
 /// places. Codegen emits `MulLocal` instructions in node order and the round's operand table in
 /// slot order, and the VM requires the two to agree, so the slots must follow the operands. Every
 /// `RoundResult` keeps its own consumers: only its slot number changes.
-fn emit_round_unit(
-    nodes: &[Node],
+fn emit_round_unit<F: PrimeField>(
+    nodes: &[Node<F>],
     unit: Range<usize>,
     round_id: RoundId,
     remap: &mut [Option<ValueId>],
-    new_nodes: &mut Vec<Node>,
+    new_nodes: &mut Vec<Node<F>>,
 ) {
     let round_idx = unit.start;
     let inputs: Vec<ValueId> = nodes[round_idx]
@@ -139,7 +141,7 @@ mod tests {
         }
     }
 
-    fn graph_of(nodes: Vec<Node>, output: ValueId, sites: Vec<GadgetSite>) -> Graph {
+    fn graph_of(nodes: Vec<Node<Fr>>, output: ValueId, sites: Vec<GadgetSite>) -> Graph<Fr> {
         Graph::from_parts(GraphParts {
             nodes,
             outputs: vec![(SignalIdx::new(0), output)],
@@ -151,7 +153,7 @@ mod tests {
         })
     }
 
-    fn batches(graph: &Graph, domain: Domain) -> Vec<usize> {
+    fn batches(graph: &Graph<Fr>, domain: Domain) -> Vec<usize> {
         let domains = compute_domains(graph);
         gadget_schedule::plan_gadget_batches(graph, &domains)
             .iter()

@@ -9,10 +9,12 @@
 //! forward pass cannot express. [`Graph::gc`] sets the precedent for reaching past `rewrite` when
 //! it doesn't fit the shape of the transformation.
 
+use ark_ff::PrimeField;
+
 use super::domain::compute_domains;
 use crate::ir::{Graph, Node, Op, RoundId, ValueId};
 
-pub(crate) fn run(graph: &mut Graph) -> bool {
+pub(crate) fn run<F: PrimeField>(graph: &mut Graph<F>) -> bool {
     let nodes = graph.nodes();
     if nodes.is_empty() {
         return false;
@@ -60,7 +62,7 @@ pub(crate) fn run(graph: &mut Graph) -> bool {
 
     let old_len = nodes.len();
     let mut remap: Vec<Option<ValueId>> = vec![None; old_len];
-    let mut new_nodes: Vec<Node> = Vec::with_capacity(old_len);
+    let mut new_nodes: Vec<Node<F>> = Vec::with_capacity(old_len);
     let mut num_rounds = 0;
 
     for (level_nodes, level_rounds) in nodes_by_depth.iter().zip(&rounds_by_depth) {
@@ -100,14 +102,20 @@ pub(crate) fn run(graph: &mut Graph) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use ark_bn254::Fr;
+
     use super::*;
     use crate::ir::{GadgetId, GadgetKind, GadgetSite, GraphParts, Node, Op, SignalIdx, ValueId};
 
-    fn graph_of(nodes: Vec<Node>, output: ValueId) -> Graph {
+    fn graph_of(nodes: Vec<Node<Fr>>, output: ValueId) -> Graph<Fr> {
         graph_with_sites(nodes, output, vec![])
     }
 
-    fn graph_with_sites(nodes: Vec<Node>, output: ValueId, sites: Vec<GadgetSite>) -> Graph {
+    fn graph_with_sites(
+        nodes: Vec<Node<Fr>>,
+        output: ValueId,
+        sites: Vec<GadgetSite>,
+    ) -> Graph<Fr> {
         Graph::from_parts(GraphParts {
             nodes,
             outputs: vec![(SignalIdx::new(0), output)],

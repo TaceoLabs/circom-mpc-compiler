@@ -17,14 +17,24 @@
 
 use std::collections::HashMap;
 
-use ark_bn254::Fr;
-use ark_ff::AdditiveGroup;
-/// The widths any vendored circuit instantiates. `poseidon2.circom` also defines 12; support it
-/// by restoring its constant tables in `poseidon2_constants.rs`.
+/// Every width `poseidon2.circom` defines.
 use circom_mpc_program::POSEIDON2_SUPPORTED_WIDTHS as SUPPORTED_WIDTHS;
+pub use circom_mpc_program::Poseidon2RoundConstants;
+use circom_mpc_program::poseidon2_partial_rounds as partial_rounds;
 use mpc_core::MpcState as _;
 
-use super::poseidon2_constants::{RoundConstants, partial_rounds};
+use crate::VmField;
+
+/// `F`'s constant tables for `t`.
+///
+/// # Errors
+///
+/// Returns an error if `t` is not a supported width.
+fn load_round_constants<F: VmField>(t: usize) -> eyre::Result<&'static Poseidon2RoundConstants<F>> {
+    Ok(F::poseidon2_round_constants(
+        circom_mpc_program::Poseidon2Width::new(t)?,
+    ))
+}
 
 mod shamir;
 
@@ -62,12 +72,13 @@ const fn external_matmul_signals(t: usize) -> usize {
     }
 }
 
-/// `InternalMatMulT(t)`: `[out[t]][in[t]]` (+ `acc` and an `Acc(t)` subtree for `t >= 4`).
+/// `InternalMatMulT(t)`: `[out[t]][in[t]][diag[t]]` (+ `acc` and an `Acc(t)` subtree for
+/// `t >= 4`).
 const fn internal_matmul_signals(t: usize) -> usize {
     match t {
-        2 => 2 * t + 5,
-        3 => 2 * t + 7,
-        _ => (2 * t + 1) + acc_signals(t),
+        2 => 3 * t + 5,
+        3 => 3 * t + 7,
+        _ => (3 * t + 1) + acc_signals(t),
     }
 }
 
@@ -84,16 +95,26 @@ const fn full_round_signals(t: usize) -> usize {
     5 * t + external_matmul_signals(t) + sbox_signals(t)
 }
 
-/// `PartialRound(t)`: `[out[t]][in[t]][RC][linear_layer][sbox]` + `Sbox_e` + `InternalMatMulT`.
+/// `PartialRound(t)`: `[out[t]][in[t]][RC][diag[t]][linear_layer][sbox]` + `Sbox_e` +
+/// `InternalMatMulT`.
 const fn partial_round_signals(t: usize) -> usize {
-    (2 * t + 3) + SBOX_E_SIGNALS + internal_matmul_signals(t)
+    (3 * t + 3) + SBOX_E_SIGNALS + internal_matmul_signals(t)
+}
+
+/// `Poseidon2Permutation(t)`'s own inputs: `[in[t]][rcFull1[4][t]][rcPartial[pr]][rcFull2[4][t]]
+/// [diag[t]]`.
+const fn permutation_inputs(t: usize) -> usize {
+    10 * t + partial_rounds(t)
 }
 
 /// Every signal `Poseidon2(t)`'s own body and transitive subtree declare, **inputs included**.
 pub(crate) const fn total_signals(t: usize) -> usize {
     let pr = partial_rounds(t);
-    // [out[t]][in[t]][state[(9+pr)][t]] + ExternalMatMulT + 8 x FullRound + pr x PartialRound
+    // Poseidon2(t): [out[t]][in[t]] + Poseidon2Permutation(t), which is
+    // [out[t]][inputs][state[(9+pr)][t]] + ExternalMatMulT + 8 x FullRound + pr x PartialRound
     2 * t
+        + t
+        + permutation_inputs(t)
         + (9 + pr) * t
         + external_matmul_signals(t)
         + 8 * full_round_signals(t)
@@ -118,15 +139,15 @@ struct SboxTrace<V> {
 
 /// The field operations the walker needs. Everything except [`Self::sbox_layer`] is local work, free
 /// in every domain.
-trait Ops {
+trait Ops<F: VmField> {
     type V: Clone + Default;
 
     /// A known constant as a value. The circuit's `RC[..]` signals are real witness positions, so
     /// these must be representable in `V`, not just used as scalars.
-    fn public(&mut self, c: Fr) -> Self::V;
+    fn public(&mut self, c: F) -> Self::V;
     fn add(&mut self, a: &Self::V, b: &Self::V) -> Self::V;
-    fn add_public(&mut self, a: &Self::V, c: Fr) -> Self::V;
-    fn mul_public(&mut self, a: &Self::V, c: Fr) -> Self::V;
+    fn add_public(&mut self, a: &Self::V, c: F) -> Self::V;
+    fn mul_public(&mut self, a: &Self::V, c: F) -> Self::V;
     /// One s-box layer for a whole batch at once, into `out` (reused across rounds) - the only
     /// step that communicates.
     fn sbox_layer(&mut self, xs: &[Self::V], out: &mut Vec<SboxTrace<Self::V>>)
@@ -135,22 +156,22 @@ trait Ops {
 
 struct PlainOps;
 
-impl Ops for PlainOps {
-    type V = Fr;
+impl<F: VmField> Ops<F> for PlainOps {
+    type V = F;
 
-    fn public(&mut self, c: Fr) -> Fr {
+    fn public(&mut self, c: F) -> F {
         c
     }
-    fn add(&mut self, a: &Fr, b: &Fr) -> Fr {
+    fn add(&mut self, a: &F, b: &F) -> F {
         *a + *b
     }
-    fn add_public(&mut self, a: &Fr, c: Fr) -> Fr {
+    fn add_public(&mut self, a: &F, c: F) -> F {
         *a + c
     }
-    fn mul_public(&mut self, a: &Fr, c: Fr) -> Fr {
+    fn mul_public(&mut self, a: &F, c: F) -> F {
         *a * c
     }
-    fn sbox_layer(&mut self, xs: &[Fr], out: &mut Vec<SboxTrace<Fr>>) -> eyre::Result<()> {
+    fn sbox_layer(&mut self, xs: &[F], out: &mut Vec<SboxTrace<F>>) -> eyre::Result<()> {
         out.clear();
         out.extend(xs.iter().map(|&x| {
             let square = x * x;
@@ -254,9 +275,18 @@ impl<'a, V: Clone> SiteOutput<'a, V> {
     }
 }
 
-/// Starts of the four sections in one site's logical result layout. The site's top-level inputs are
-/// supplied by the caller and therefore omitted from the result slots.
+/// Starts of the sections in one site's logical result layout: `Poseidon2(t)`'s `out[t]` at 0, then
+/// its `Poseidon2Permutation(t)` subtree. The site's top-level inputs are supplied by the caller and
+/// therefore omitted from the result slots.
 struct Layout {
+    /// `Poseidon2Permutation`'s `out[t]`, then its inputs `in[t]`, `rcFull1[4][t]`,
+    /// `rcPartial[pr]`, `rcFull2[4][t]` and `diag[t]`.
+    permutation_out: usize,
+    permutation_in: usize,
+    rc_full1: usize,
+    rc_partial: usize,
+    rc_full2: usize,
+    diag: usize,
     states: usize,
     initial_matmul: usize,
     full: usize,
@@ -266,7 +296,18 @@ struct Layout {
 impl Layout {
     fn new(t: usize) -> Self {
         let pr = partial_rounds(t);
-        let states = t;
+        let permutation_out = t;
+        let permutation_in = permutation_out + t;
+        let rc_full1 = permutation_in + t;
+        let rc_partial = rc_full1 + 4 * t;
+        let rc_full2 = rc_partial + pr;
+        let diag = rc_full2 + 4 * t;
+        let states = diag + t;
+        debug_assert_eq!(
+            states,
+            permutation_out + t + permutation_inputs(t),
+            "the permutation's out and inputs precede its state"
+        );
         let initial_matmul = states + (9 + pr) * t;
         let full = initial_matmul + external_matmul_signals(t);
         let partial = full + 8 * full_round_signals(t);
@@ -276,6 +317,12 @@ impl Layout {
             "Layout::new must account for every result slot"
         );
         Self {
+            permutation_out,
+            permutation_in,
+            rc_full1,
+            rc_partial,
+            rc_full2,
+            diag,
             states,
             initial_matmul,
             full,
@@ -284,9 +331,42 @@ impl Layout {
     }
 }
 
+/// Records the constant `c` at `logical`, if requested. The circuit's round constants and
+/// diagonals are real witness positions, so they must be representable in `V`.
+fn record_public<F: VmField, O: Ops<F>>(
+    ops: &mut O,
+    output: &mut SiteOutput<'_, O::V>,
+    logical: usize,
+    c: F,
+) {
+    if output.wants(logical) {
+        let value = ops.public(c);
+        output.record_owned(logical, value);
+    }
+}
+
+/// Records a `diag[t]` input signal at `base`. For `t` in {2, 3} the circuit leaves it zero:
+/// `diag` is empty there, since the internal matrix is hardcoded.
+fn record_diag<F: VmField, O: Ops<F>>(
+    ops: &mut O,
+    output: &mut SiteOutput<'_, O::V>,
+    base: usize,
+    t: usize,
+    diag: &[F],
+) {
+    for i in 0..t {
+        record_public(
+            ops,
+            output,
+            base + i,
+            diag.get(i).copied().unwrap_or(F::ZERO),
+        );
+    }
+}
+
 /// `Acc(n)` over `input`. Records `[out][in[n]][sums[n]]` at `base`, while retaining only the
 /// running sum needed by state evolution.
-fn acc<'v, O: Ops>(
+fn acc<'v, F: VmField, O: Ops<F>>(
     ops: &mut O,
     input: impl ExactSizeIterator<Item = &'v O::V>,
     trace: &mut SiteOutput<'_, O::V>,
@@ -311,12 +391,12 @@ where
 }
 
 /// `2 * x` as an addition - cheaper than a `mul_public` by 2 in every domain.
-fn double<O: Ops>(ops: &mut O, x: &O::V) -> O::V {
+fn double<F: VmField, O: Ops<F>>(ops: &mut O, x: &O::V) -> O::V {
     ops.add(x, x)
 }
 
 /// `ExternalMatMul2`/`3`/`4` over exactly 2, 3 or 4 elements, writing its outputs into `out`.
-fn external_matmul_leaf<O: Ops>(
+fn external_matmul_leaf<F: VmField, O: Ops<F>>(
     ops: &mut O,
     input: &[O::V],
     out: &mut [O::V],
@@ -380,7 +460,7 @@ fn external_matmul_leaf<O: Ops>(
 
 /// `ExternalMatMulT(t)`: `[out[t]][in[t]][subtree]`, writing its outputs into `out`. For `t >= 8`,
 /// `mds_out` (length `t`) holds the `ExternalMatMul4` outputs.
-fn external_matmul<O: Ops>(
+fn external_matmul<F: VmField, O: Ops<F>>(
     ops: &mut O,
     input: &[O::V],
     out: &mut [O::V],
@@ -428,7 +508,7 @@ fn external_matmul<O: Ops>(
 
 /// `InternalMatMul2`/`3` - a genuine nested subcomponent for those widths, hence its own block
 /// (`[out[t]][in[t]][sum]`) rather than inlined arithmetic.
-fn internal_matmul_leaf<O: Ops>(
+fn internal_matmul_leaf<F: VmField, O: Ops<F>>(
     ops: &mut O,
     input: &[O::V],
     out: &mut [O::V],
@@ -454,29 +534,30 @@ fn internal_matmul_leaf<O: Ops>(
     trace.record(base + 2 * t, &sum);
 }
 
-/// `InternalMatMulT(t)`: `[out[t]][in[t]]` plus either a nested `InternalMatMul2`/`3` subcomponent, or
+/// `InternalMatMulT(t)`: `[out[t]][in[t]][diag[t]]` plus either a nested `InternalMatMul2`/`3` subcomponent, or
 /// (for `t >= 4`) the own intermediate `acc` followed by its `Acc(t)` subtree. Writes its outputs
 /// into `out`.
-fn internal_matmul<O: Ops>(
+fn internal_matmul<F: VmField, O: Ops<F>>(
     ops: &mut O,
     input: &[O::V],
-    diag: &[Fr],
+    diag: &[F],
     out: &mut [O::V],
     trace: &mut SiteOutput<'_, O::V>,
     base: usize,
 ) {
     let t = input.len();
     trace.record_slice(base + t, input);
+    record_diag(ops, trace, base + 2 * t, t, diag);
     if let 2..=3 = t {
-        internal_matmul_leaf(ops, input, out, trace, base + 2 * t);
+        internal_matmul_leaf(ops, input, out, trace, base + 3 * t);
     } else {
-        let acc_value = acc(ops, input.iter(), trace, base + 2 * t + 1);
+        let acc_value = acc(ops, input.iter(), trace, base + 3 * t + 1);
         for (o, (x, &d)) in out.iter_mut().zip(input.iter().zip(diag)) {
             let scaled = ops.mul_public(x, d);
             *o = ops.add(&scaled, &acc_value);
         }
         // Own intermediate `acc` precedes the `Acc(t)` subtree.
-        trace.record(base + 2 * t, &acc_value);
+        trace.record(base + 3 * t, &acc_value);
     }
     trace.record_slice(base, out);
 }
@@ -500,7 +581,7 @@ struct Site<'a, V> {
     output: SiteOutput<'a, V>,
 }
 
-struct WalkState<'ops, 'output, O: Ops> {
+struct WalkState<'ops, 'output, F: VmField, O: Ops<F>> {
     ops: &'ops mut O,
     t: usize,
     layout: Layout,
@@ -516,7 +597,7 @@ struct WalkState<'ops, 'output, O: Ops> {
     mds_out: Vec<O::V>,
 }
 
-impl<'ops, 'output, O: Ops> WalkState<'ops, 'output, O> {
+impl<'ops, 'output, F: VmField, O: Ops<F>> WalkState<'ops, 'output, F, O> {
     fn new(
         ops: &'ops mut O,
         t: usize,
@@ -543,6 +624,7 @@ impl<'ops, 'output, O: Ops> WalkState<'ops, 'output, O> {
                     &mut output,
                     layout.initial_matmul,
                 );
+                output.record_slice(layout.permutation_in, input);
                 output.record_slice(layout.states, &state);
                 Site { state, output }
             })
@@ -564,7 +646,7 @@ impl<'ops, 'output, O: Ops> WalkState<'ops, 'output, O> {
     // A full round, for every site at once: add RC, one s-box layer, external matrix.
     fn full_round(
         &mut self,
-        round_rc: &[Fr],
+        round_rc: &[F],
         layout_round: usize,
         state_row: usize,
     ) -> eyre::Result<()> {
@@ -607,11 +689,7 @@ impl<'ops, 'output, O: Ops> WalkState<'ops, 'output, O> {
             output.record_slice(base, &self.next);
             output.record_slice(base + t, &site.state);
             for (i, &c) in round_rc.iter().enumerate() {
-                let logical = base + 2 * t + i;
-                if output.wants(logical) {
-                    let value = self.ops.public(c);
-                    output.record_owned(logical, value);
-                }
+                record_public(self.ops, output, base + 2 * t + i, c);
             }
             output.record_slice(base + 3 * t, linear);
             output.record_slice(base + 4 * t, &self.sbox_out);
@@ -634,7 +712,7 @@ impl<'ops, 'output, O: Ops> WalkState<'ops, 'output, O> {
     }
 
     // RC and s-box on element 0 only, then the internal matrix.
-    fn partial_round(&mut self, round: usize, c: Fr, diag: &[Fr]) -> eyre::Result<()> {
+    fn partial_round(&mut self, round: usize, c: F, diag: &[F]) -> eyre::Result<()> {
         let t = self.t;
         self.linear.clear();
         self.linear.extend(
@@ -645,7 +723,7 @@ impl<'ops, 'output, O: Ops> WalkState<'ops, 'output, O> {
         self.ops.sbox_layer(&self.linear, &mut self.sboxes)?;
 
         let base = self.layout.partial + round * partial_round_signals(t);
-        let imm_base = base + 2 * t + 3 + SBOX_E_SIGNALS;
+        let imm_base = base + 3 * t + 3 + SBOX_E_SIGNALS;
         let states_base = self.layout.states + (5 + round) * t;
         for ((site, linear), sbox) in self.sites.iter_mut().zip(&self.linear).zip(&self.sboxes) {
             self.sbox_out[0].clone_from(&sbox.out);
@@ -660,17 +738,14 @@ impl<'ops, 'output, O: Ops> WalkState<'ops, 'output, O> {
                 imm_base,
             );
 
-            // [out][in][RC][linear_layer][sbox] + Sbox_e + InternalMatMulT
+            // [out][in][RC][diag][linear_layer][sbox] + Sbox_e + InternalMatMulT
             output.record_slice(base, &self.next);
             output.record_slice(base + t, &site.state);
-            let rc_slot = base + 2 * t;
-            if output.wants(rc_slot) {
-                let rc_value = self.ops.public(c);
-                output.record_owned(rc_slot, rc_value);
-            }
-            output.record(base + 2 * t + 1, linear);
-            output.record(base + 2 * t + 2, &sbox.out);
-            record_sbox_e(output, base + 2 * t + 3, linear, sbox);
+            record_public(self.ops, output, base + 2 * t, c);
+            record_diag(self.ops, output, base + 2 * t + 1, t, diag);
+            output.record(base + 3 * t + 1, linear);
+            output.record(base + 3 * t + 2, &sbox.out);
+            record_sbox_e(output, base + 3 * t + 3, linear, sbox);
 
             output.record_slice(states_base, &self.next);
             std::mem::swap(&mut site.state, &mut self.next);
@@ -678,10 +753,31 @@ impl<'ops, 'output, O: Ops> WalkState<'ops, 'output, O> {
         Ok(())
     }
 
+    /// `Poseidon2Permutation`'s constant inputs, the same for every site.
+    fn record_constants(&mut self, rc: &Poseidon2RoundConstants<F>) {
+        let (t, layout) = (self.t, &self.layout);
+        for site in &mut self.sites {
+            let output = &mut site.output;
+            for (start, table) in [
+                (layout.rc_full1, rc.full1),
+                (layout.rc_partial, rc.partial),
+                (layout.rc_full2, rc.full2),
+            ] {
+                for (i, &c) in table.iter().enumerate() {
+                    record_public(self.ops, output, start + i, c);
+                }
+            }
+            record_diag(self.ops, output, layout.diag, t, rc.diag);
+        }
+    }
+
     fn finish(mut self) -> eyre::Result<()> {
-        // Top-level `[out[t]]`, known only after the second full-round group.
+        // `Poseidon2`'s and `Poseidon2Permutation`'s `out[t]`, known only after the second
+        // full-round group.
         for (i, site) in self.sites.iter_mut().enumerate() {
             site.output.record_slice(0, &site.state);
+            site.output
+                .record_slice(self.layout.permutation_out, &site.state);
             site.output.finish(i)?;
         }
         Ok(())
@@ -690,15 +786,16 @@ impl<'ops, 'output, O: Ops> WalkState<'ops, 'output, O> {
 
 /// Runs the permutation for every site in `states` (each `t` elements, concatenated) in lock-step,
 /// so each round's s-boxes across the whole batch are one [`Ops::sbox_layer`] call.
-fn walk<O: Ops>(
+fn walk<F: VmField, O: Ops<F>>(
     ops: &mut O,
     t: usize,
     states: &[O::V],
-    rc: &RoundConstants,
+    rc: &Poseidon2RoundConstants<F>,
     outputs: Vec<SiteOutput<'_, O::V>>,
 ) -> eyre::Result<()> {
     let pr = partial_rounds(t);
     let mut state = WalkState::new(ops, t, states, outputs);
+    state.record_constants(rc);
 
     for round in 0..4 {
         let round_rc = &rc.full1[round * t..(round + 1) * t];
@@ -840,22 +937,26 @@ impl<'a> RequestPlan<'a> {
 ///
 /// Returns an error if `t` is unsupported, `states.len()` isn't a multiple of `t`, or
 /// `result_requests`/`result_offsets` don't form a valid CSR table over `0..result_slots(t)`.
-pub(crate) fn plain_trace_requested(
+pub(crate) fn plain_trace_requested<F: VmField>(
     t: usize,
-    states: &[Fr],
+    states: &[F],
     result_requests: &[u32],
     result_offsets: &[u32],
-) -> eyre::Result<Vec<Fr>> {
+) -> eyre::Result<Vec<F>> {
     let sites = check_width(t, states.len())?;
     let plan = RequestPlan::new(sites, result_slots(t), result_requests, result_offsets)?;
-    let mut values = vec![Fr::ZERO; result_requests.len()];
+    let mut values = vec![F::ZERO; result_requests.len()];
     plain_walk(t, states, plan.outputs(&mut values))?;
     Ok(values)
 }
 
 /// Walks every site of `states` (already width-checked) into its `outputs` entry in the plain
 /// domain, splitting whole permutations across rayon chunks.
-fn plain_walk(t: usize, states: &[Fr], outputs: Vec<SiteOutput<'_, Fr>>) -> eyre::Result<()> {
+fn plain_walk<F: VmField>(
+    t: usize,
+    states: &[F],
+    outputs: Vec<SiteOutput<'_, F>>,
+) -> eyre::Result<()> {
     use eyre::WrapErr;
     use rayon::prelude::*;
 
@@ -864,7 +965,7 @@ fn plain_walk(t: usize, states: &[Fr], outputs: Vec<SiteOutput<'_, Fr>>) -> eyre
     const MIN_SITES_PER_CHUNK: usize = 4;
 
     let sites = outputs.len();
-    let rc = RoundConstants::load(t)?;
+    let rc = load_round_constants::<F>(t)?;
     let num_chunks = (sites / MIN_SITES_PER_CHUNK)
         .max(1)
         .min(rayon::current_num_threads());
@@ -909,11 +1010,11 @@ fn plain_walk(t: usize, states: &[Fr], outputs: Vec<SiteOutput<'_, Fr>>) -> eyre
 /// # Errors
 ///
 /// Returns an error if `t` is unsupported or `states.len()` isn't a multiple of `t`.
-pub fn plain_trace(
+pub fn plain_trace<F: VmField>(
     t: usize,
-    states: &[circom_mpc_program::InputValue<Fr>],
-) -> eyre::Result<Vec<crate::SiteTrace<Fr>>> {
-    let states: Vec<Fr> = states
+    states: &[circom_mpc_program::InputValue<F, F>],
+) -> eyre::Result<Vec<crate::SiteTrace<F>>> {
+    let states: Vec<F> = states
         .iter()
         .map(|value| match value {
             circom_mpc_program::InputValue::Public(v)
@@ -978,7 +1079,7 @@ pub(crate) fn mask_elements(t: usize, sites: usize) -> eyre::Result<usize> {
 /// and their version-one batch table. Walking instructions (rather than the side table alone)
 /// ignores unreachable entries and counts a deliberately repeated batch reference once per
 /// execution.
-pub(crate) fn mask_budget(program: &crate::Program) -> eyre::Result<usize> {
+pub(crate) fn mask_budget<F: VmField>(program: &crate::Program<F>) -> eyre::Result<usize> {
     use circom_mpc_program::{BatchKind, GadgetKind};
 
     let gadget_batches = program.gadget_batches();
@@ -1022,8 +1123,8 @@ pub(crate) struct MaskPool<S> {
 }
 
 /// The pool of the rep3 protocol.
-pub(crate) type Rep3Poseidon2Preprocessing =
-    MaskPool<mpc_core::protocols::rep3::Rep3PrimeFieldShare<Fr>>;
+pub(crate) type Rep3Poseidon2Preprocessing<F> =
+    MaskPool<mpc_core::protocols::rep3::Rep3PrimeFieldShare<F>>;
 
 /// One s-box layer's slice of a [`MaskPool`].
 struct MaskSlices<'a, S> {
@@ -1094,9 +1195,9 @@ impl<S> MaskPool<S> {
 /// The local half of a masked s-box layer: given the opened `y = x - r` of every element, `x^2`,
 /// `x^4` and `x^5` are linear combinations of `y` (public) and the masks, by binomial expansion.
 /// Every index is independent, so this is embarrassingly parallel.
-fn expand_masked_sbox<L: super::linear::LinearOps>(
+fn expand_masked_sbox<F: VmField, L: super::linear::LinearOps<F>>(
     ops: &L,
-    y: &[Fr],
+    y: &[F],
     masks: &MaskSlices<'_, L::Share>,
     out: &mut Vec<SboxTrace<L::Share>>,
 ) {
@@ -1123,8 +1224,8 @@ fn expand_masked_sbox<L: super::linear::LinearOps>(
             let y5 = y4 * y;
             // The binomial coefficients as doublings and additions, each cheaper than the field
             // multiplication by a constant it replaces.
-            let times4 = |v: Fr| v.double().double();
-            let times5 = |v: Fr| times4(v) + v;
+            let times4 = |v: F| v.double().double();
+            let times5 = |v: F| times4(v) + v;
 
             // x^2 = y^2 + 2yr + r2
             let mut square = ops.mul_public(r, y.double());
@@ -1158,11 +1259,11 @@ fn expand_masked_sbox<L: super::linear::LinearOps>(
 /// Prepares `r, r², r³, r⁴, r⁵` for a complete program execution in exactly three rounds,
 /// independent of `total_elements`. A zero budget is represented by empty vectors and performs no
 /// network operation.
-pub(crate) fn preprocess_rep3<N: mpc_net::Network>(
+pub(crate) fn preprocess_rep3<F: VmField, N: mpc_net::Network>(
     total_elements: usize,
     net: &N,
     state: &mut mpc_core::protocols::rep3::Rep3State,
-) -> eyre::Result<Rep3Poseidon2Preprocessing> {
+) -> eyre::Result<Rep3Poseidon2Preprocessing<F>> {
     use mpc_core::protocols::rep3::arithmetic;
 
     if total_elements == 0 {
@@ -1193,25 +1294,25 @@ pub(crate) fn preprocess_rep3<N: mpc_net::Network>(
 
 /// rep3 backend. The s-box uses the masked-opening trick (see [`Rep3Ops::sbox_layer`]) so a whole
 /// layer costs **one** network round instead of the three a naive `x^2, x^4, x^5` chain needs.
-struct Rep3Ops<'a, N: mpc_net::Network> {
+struct Rep3Ops<'a, F: VmField, N: mpc_net::Network> {
     net: &'a N,
     state: &'a mut mpc_core::protocols::rep3::Rep3State,
-    pool: &'a mut Rep3Poseidon2Preprocessing,
+    pool: &'a mut Rep3Poseidon2Preprocessing<F>,
 }
 
-impl<N: mpc_net::Network> Ops for Rep3Ops<'_, N> {
-    type V = mpc_core::protocols::rep3::Rep3PrimeFieldShare<Fr>;
+impl<N: mpc_net::Network, F: VmField> Ops<F> for Rep3Ops<'_, F, N> {
+    type V = mpc_core::protocols::rep3::Rep3PrimeFieldShare<F>;
 
-    fn public(&mut self, c: Fr) -> Self::V {
+    fn public(&mut self, c: F) -> Self::V {
         mpc_core::protocols::rep3::arithmetic::promote_to_trivial_share(self.state.id, c)
     }
     fn add(&mut self, a: &Self::V, b: &Self::V) -> Self::V {
         mpc_core::protocols::rep3::arithmetic::add(*a, *b)
     }
-    fn add_public(&mut self, a: &Self::V, c: Fr) -> Self::V {
+    fn add_public(&mut self, a: &Self::V, c: F) -> Self::V {
         mpc_core::protocols::rep3::arithmetic::add_public(*a, c, self.state.id)
     }
-    fn mul_public(&mut self, a: &Self::V, c: Fr) -> Self::V {
+    fn mul_public(&mut self, a: &Self::V, c: F) -> Self::V {
         mpc_core::protocols::rep3::arithmetic::mul_public(*a, c)
     }
 
@@ -1249,15 +1350,15 @@ impl<N: mpc_net::Network> Ops for Rep3Ops<'_, N> {
 /// Sparse-trace path backed by a caller-owned, program-wide preprocessing pool. It spends only the
 /// online `8 + partial_rounds(t)` rounds; preparation is deliberately outside this call. Request
 /// sparsity changes only local trace retention, not the pool slice or round count.
-pub(crate) fn rep3_trace_requested_preprocessed<N: mpc_net::Network>(
+pub(crate) fn rep3_trace_requested_preprocessed<F: VmField, N: mpc_net::Network>(
     t: usize,
-    states: &[mpc_core::protocols::rep3::Rep3PrimeFieldShare<Fr>],
+    states: &[mpc_core::protocols::rep3::Rep3PrimeFieldShare<F>],
     net: &N,
     rep3_state: &mut mpc_core::protocols::rep3::Rep3State,
-    preprocessing: &mut Rep3Poseidon2Preprocessing,
+    preprocessing: &mut Rep3Poseidon2Preprocessing<F>,
     result_requests: &[u32],
     result_offsets: &[u32],
-) -> eyre::Result<Vec<mpc_core::protocols::rep3::Rep3PrimeFieldShare<Fr>>> {
+) -> eyre::Result<Vec<mpc_core::protocols::rep3::Rep3PrimeFieldShare<F>>> {
     let sites = check_width(t, states.len())?;
     let plan = RequestPlan::new(sites, result_slots(t), result_requests, result_offsets)?;
     let mut out =
@@ -1275,13 +1376,13 @@ pub(crate) fn rep3_trace_requested_preprocessed<N: mpc_net::Network>(
 
 /// Walks every site of `states` (already width-checked) into its `outputs` entry in the rep3
 /// domain, spending exactly its pool slice.
-fn rep3_walk<N: mpc_net::Network>(
+fn rep3_walk<F: VmField, N: mpc_net::Network>(
     t: usize,
-    states: &[mpc_core::protocols::rep3::Rep3PrimeFieldShare<Fr>],
+    states: &[mpc_core::protocols::rep3::Rep3PrimeFieldShare<F>],
     net: &N,
     rep3_state: &mut mpc_core::protocols::rep3::Rep3State,
-    preprocessing: &mut Rep3Poseidon2Preprocessing,
-    outputs: Vec<SiteOutput<'_, mpc_core::protocols::rep3::Rep3PrimeFieldShare<Fr>>>,
+    preprocessing: &mut Rep3Poseidon2Preprocessing<F>,
+    outputs: Vec<SiteOutput<'_, mpc_core::protocols::rep3::Rep3PrimeFieldShare<F>>>,
 ) -> eyre::Result<()> {
     let mut ops = Rep3Ops {
         net,
@@ -1293,7 +1394,7 @@ fn rep3_walk<N: mpc_net::Network>(
 
 /// Walks every site of `states` into its `outputs` entry with `ops`, and checks that exactly the
 /// masks the sites need were taken from the pool that `pool` selects out of `ops`.
-fn walk_spending_pool<O: Ops, S>(
+fn walk_spending_pool<F: VmField, O: Ops<F>, S>(
     ops: &mut O,
     pool: impl Fn(&O) -> &MaskPool<S>,
     t: usize,
@@ -1303,7 +1404,7 @@ fn walk_spending_pool<O: Ops, S>(
     let required = mask_elements(t, outputs.len())?;
     pool(ops).ensure_available(required)?;
     let consumed_before = pool(ops).consumed;
-    let rc = RoundConstants::load(t)?;
+    let rc = load_round_constants::<F>(t)?;
     walk(ops, t, states, rc, outputs)?;
     let consumed = pool(ops).consumed - consumed_before;
     eyre::ensure!(
@@ -1326,12 +1427,12 @@ fn walk_spending_pool<O: Ops, S>(
 /// `Vm::run` with attached precomputation) expects - see this module's own
 /// `plain_output_matches_mpc_core_poseidon2_output` test. Use this type, not mpc-core's trace
 /// directly, to build a host-precomputable [`crate::SiteTrace`].
-pub struct Poseidon2Service {
+pub struct Poseidon2Service<F: VmField> {
     t: usize,
-    preprocessing: Rep3Poseidon2Preprocessing,
+    preprocessing: Rep3Poseidon2Preprocessing<F>,
 }
 
-impl Poseidon2Service {
+impl<F: VmField> Poseidon2Service<F> {
     /// Prepares the correlated randomness for `sites` sites' worth of Poseidon2(t) traces, in
     /// exactly 3 rounds.
     ///
@@ -1363,11 +1464,12 @@ impl Poseidon2Service {
         &mut self,
         t: usize,
         states: &[circom_mpc_program::InputValue<
-            mpc_core::protocols::rep3::Rep3PrimeFieldShare<Fr>,
+            F,
+            mpc_core::protocols::rep3::Rep3PrimeFieldShare<F>,
         >],
         net: &N,
         rep3_state: &mut mpc_core::protocols::rep3::Rep3State,
-    ) -> eyre::Result<Vec<crate::SiteTrace<mpc_core::protocols::rep3::Rep3PrimeFieldShare<Fr>>>>
+    ) -> eyre::Result<Vec<crate::SiteTrace<mpc_core::protocols::rep3::Rep3PrimeFieldShare<F>>>>
     {
         eyre::ensure!(
             t == self.t,
@@ -1419,7 +1521,7 @@ mod tests {
 
     /// Wraps a slice of values as `InputValue::Secret` - most of this module's own tests only care
     /// about the all-shared case; the mixed-domain case is covered separately.
-    fn as_secret<T: Clone>(values: &[T]) -> Vec<circom_mpc_program::InputValue<T>> {
+    fn as_secret<T: Clone>(values: &[T]) -> Vec<circom_mpc_program::InputValue<Fr, T>> {
         values
             .iter()
             .cloned()
@@ -1486,9 +1588,11 @@ mod tests {
                 "t={t}"
             );
         }
-        // The one width verified against circom's own R1CS (see the module doc).
-        assert_eq!(total_signals(3), 2038);
-        assert_eq!(result_slots(3), 2035);
+        // The one width verified against circom's own R1CS (see the module doc):
+        // `circom --O0` gives `circuits/gadget_poseidon2_test.circom` 2470 wires, the constant
+        // one and the wrapper's 6 signals besides.
+        assert_eq!(total_signals(3), 2463);
+        assert_eq!(result_slots(3), 2460);
     }
 
     #[test]
@@ -1678,11 +1782,13 @@ mod tests {
                 .expect_err("must reject a malformed CSR/width/input"),
         );
         drop(
-            plain_trace_requested(12, &[Fr::from(0u64); 12], &[], &[0])
+            // A multiple of 4 that would fit the generic `ExternalMatMulT` path, but that
+            // `poseidon2.circom` does not define.
+            plain_trace_requested(20, &[Fr::from(0u64); 20], &[], &[0])
                 .expect_err("must reject a malformed CSR/width/input"),
         );
         drop(
-            plain_trace_requested(3, &[], &[], &[0])
+            plain_trace_requested::<Fr>(3, &[], &[], &[0])
                 .expect_err("must reject a malformed CSR/width/input"),
         );
         drop(
@@ -1691,16 +1797,22 @@ mod tests {
         );
     }
 
-    /// Guards the vendored constant tables against drifting from the circuit they were copied from.
+    /// Each field's tables (from `taceo-poseidon2`) are those of `@taceo/circom-lib`.
     #[test]
     fn tables_match_the_circom_source() {
-        let src = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../circuits/node_modules/@taceo/circom-lib/circuits/poseidon2_constants.circom"
+        tables_match::<Fr>("bn254");
+        tables_match::<ark_bls12_381::Fr>("bls12_381");
+    }
+
+    fn tables_match<F: VmField>(field: &str) {
+        let file = format!("poseidon2_constants_{field}.circom");
+        let src = std::fs::read_to_string(format!(
+            "{}/../../circuits/node_modules/@taceo/circom-lib/circuits/{file}",
+            env!("CARGO_MANIFEST_DIR")
         ))
-        .expect("the vendored constants circuit must be readable");
+        .expect("the constants circuit must be readable");
         for t in SUPPORTED_WIDTHS {
-            let rc = RoundConstants::load(t).expect("t is one of the supported widths");
+            let rc = load_round_constants::<F>(t).expect("t is one of the supported widths");
             assert_eq!(rc.full1.len(), 4 * t, "t={t} rc_full1");
             assert_eq!(rc.full2.len(), 4 * t, "t={t} rc_full2");
             assert_eq!(rc.partial.len(), partial_rounds(t), "t={t} rc_partial");
@@ -1720,7 +1832,7 @@ mod tests {
                 let hex = format!("{:064x}", Into::<num_bigint::BigUint>::into(*c));
                 assert!(
                     src.contains(&hex),
-                    "constant 0x{hex} (t={t}) is not present in poseidon2_constants.circom"
+                    "constant 0x{hex} (t={t}) is not present in {file}"
                 );
             }
         }
@@ -1846,7 +1958,7 @@ mod tests {
         let budget = mask_elements(8, 3).expect("t=8 is a supported width");
         let (_, rounds) =
             run3_counted_with_a2b(&values, A2BType::default(), |net, state, _shares| {
-                let preprocessing = preprocess_rep3(budget, net, state)?;
+                let preprocessing = preprocess_rep3::<Fr, _>(budget, net, state)?;
                 eyre::ensure!(preprocessing.r.len() == budget);
                 eyre::ensure!(preprocessing.consumed == 0);
                 Ok(Vec::new())
@@ -1855,7 +1967,7 @@ mod tests {
 
         let (_, zero_rounds) =
             run3_counted_with_a2b(&values, A2BType::default(), |net, state, _shares| {
-                let preprocessing = preprocess_rep3(0, net, state)?;
+                let preprocessing = preprocess_rep3::<Fr, _>(0, net, state)?;
                 preprocessing.ensure_consumed()?;
                 Ok(Vec::new())
             });

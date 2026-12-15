@@ -3,18 +3,16 @@ use std::{
     collections::{BTreeMap, HashMap},
 };
 
-use ark_bn254::Fr;
-
 use crate::{Program, program::Bank};
 
 /// One circuit input's value, in whichever representation its domain calls for -
 /// `Program::input_domains` tells a caller which variant each input needs;
-/// `Program::classify_inputs` builds this array from a flat `&[Fr]` automatically for callers that
+/// `Program::classify_inputs` builds this array from a flat `&[F]` automatically for callers that
 /// don't want to track domains themselves (e.g. the plain-driver tests).
 #[derive(Debug, Clone)]
-pub enum InputValue<S> {
+pub enum InputValue<F, S> {
     /// A value visible to every party.
-    Public(Fr),
+    Public(F),
     /// A value shared/secret to a single party's share representation `S`.
     Secret(S),
 }
@@ -22,7 +20,7 @@ pub enum InputValue<S> {
 /// Converts a container of [`InputValue`]s into the slice form `Program::classify_inputs`
 /// produces, so callers can pass a `Vec`, an array, a slice, a `Result` of one, or a name-keyed
 /// map interchangeably.
-pub trait InputValues<S: Clone> {
+pub trait InputValues<F: Clone, S: Clone> {
     /// Returns the values as a slice, in the circuit's flat input order.
     ///
     /// # Errors
@@ -31,29 +29,29 @@ pub trait InputValues<S: Clone> {
     /// `eyre::Result<Vec<_>>` impl), or, for a name-keyed map, if it doesn't match
     /// `program.input_signals()` (a missing name, a name with the wrong element count, or a name
     /// the circuit doesn't declare).
-    fn as_inputs(&self, program: &Program) -> eyre::Result<Cow<'_, [InputValue<S>]>>;
+    fn as_inputs(&self, program: &Program<F>) -> eyre::Result<Cow<'_, [InputValue<F, S>]>>;
 }
 
-impl<S: Clone> InputValues<S> for [InputValue<S>] {
-    fn as_inputs(&self, _program: &Program) -> eyre::Result<Cow<'_, [InputValue<S>]>> {
+impl<F: Clone, S: Clone> InputValues<F, S> for [InputValue<F, S>] {
+    fn as_inputs(&self, _program: &Program<F>) -> eyre::Result<Cow<'_, [InputValue<F, S>]>> {
         Ok(Cow::Borrowed(self))
     }
 }
 
-impl<S: Clone> InputValues<S> for Vec<InputValue<S>> {
-    fn as_inputs(&self, _program: &Program) -> eyre::Result<Cow<'_, [InputValue<S>]>> {
+impl<F: Clone, S: Clone> InputValues<F, S> for Vec<InputValue<F, S>> {
+    fn as_inputs(&self, _program: &Program<F>) -> eyre::Result<Cow<'_, [InputValue<F, S>]>> {
         Ok(Cow::Borrowed(self))
     }
 }
 
-impl<S: Clone, const N: usize> InputValues<S> for [InputValue<S>; N] {
-    fn as_inputs(&self, _program: &Program) -> eyre::Result<Cow<'_, [InputValue<S>]>> {
+impl<F: Clone, S: Clone, const N: usize> InputValues<F, S> for [InputValue<F, S>; N] {
+    fn as_inputs(&self, _program: &Program<F>) -> eyre::Result<Cow<'_, [InputValue<F, S>]>> {
         Ok(Cow::Borrowed(self))
     }
 }
 
-impl<S: Clone> InputValues<S> for eyre::Result<Vec<InputValue<S>>> {
-    fn as_inputs(&self, _program: &Program) -> eyre::Result<Cow<'_, [InputValue<S>]>> {
+impl<F: Clone, S: Clone> InputValues<F, S> for eyre::Result<Vec<InputValue<F, S>>> {
+    fn as_inputs(&self, _program: &Program<F>) -> eyre::Result<Cow<'_, [InputValue<F, S>]>> {
         self.as_ref()
             .map(|values| Cow::Borrowed(values.as_slice()))
             .map_err(|error| eyre::eyre!(error.to_string()))
@@ -68,15 +66,16 @@ impl<S: Clone> InputValues<S> for eyre::Result<Vec<InputValue<S>>> {
 ///
 /// Returns an error if a declared signal's name is missing from `named`, a supplied value has the
 /// wrong element count for its signal, or `named` has a name the circuit doesn't declare.
-fn flatten_named<'a, S>(
-    program: &Program,
-    get: impl Fn(&str) -> Option<&'a Vec<InputValue<S>>>,
+fn flatten_named<'a, F, S>(
+    program: &Program<F>,
+    get: impl Fn(&str) -> Option<&'a Vec<InputValue<F, S>>>,
     names: impl Iterator<Item = &'a str>,
-) -> eyre::Result<Vec<InputValue<S>>>
+) -> eyre::Result<Vec<InputValue<F, S>>>
 where
+    F: Clone + 'a,
     S: Clone + 'a,
 {
-    let mut flat: Vec<Option<InputValue<S>>> = vec![None; program.num_inputs()];
+    let mut flat: Vec<Option<InputValue<F, S>>> = vec![None; program.num_inputs()];
     for signal in program.input_signals() {
         let values = get(&signal.name).ok_or_else(|| {
             eyre::eyre!(
@@ -113,8 +112,8 @@ where
         .collect()
 }
 
-impl<S: Clone> InputValues<S> for BTreeMap<String, Vec<InputValue<S>>> {
-    fn as_inputs(&self, program: &Program) -> eyre::Result<Cow<'_, [InputValue<S>]>> {
+impl<F: Clone, S: Clone> InputValues<F, S> for BTreeMap<String, Vec<InputValue<F, S>>> {
+    fn as_inputs(&self, program: &Program<F>) -> eyre::Result<Cow<'_, [InputValue<F, S>]>> {
         let flat = flatten_named(
             program,
             |name| self.get(name),
@@ -124,10 +123,10 @@ impl<S: Clone> InputValues<S> for BTreeMap<String, Vec<InputValue<S>>> {
     }
 }
 
-impl<S: Clone, H: std::hash::BuildHasher> InputValues<S>
-    for HashMap<String, Vec<InputValue<S>>, H>
+impl<F: Clone, S: Clone, H: std::hash::BuildHasher> InputValues<F, S>
+    for HashMap<String, Vec<InputValue<F, S>>, H>
 {
-    fn as_inputs(&self, program: &Program) -> eyre::Result<Cow<'_, [InputValue<S>]>> {
+    fn as_inputs(&self, program: &Program<F>) -> eyre::Result<Cow<'_, [InputValue<F, S>]>> {
         let flat = flatten_named(
             program,
             |name| self.get(name),
@@ -137,11 +136,11 @@ impl<S: Clone, H: std::hash::BuildHasher> InputValues<S>
     }
 }
 
-impl Program {
-    /// Builds `Vm::run`'s `inputs` array from a flat `&[Fr]` in circuit signal order,
+impl<F: Clone> Program<F> {
+    /// Builds `Vm::run`'s `inputs` array from a flat `&[F]` in circuit signal order,
     /// consulting `Program::input_domains` to wrap each value as `Public` or `Secret`
     /// automatically. `share`
-    /// is only invoked for `Secret`-destined values - e.g. `|v| v` for a driver whose `Share = Fr`
+    /// is only invoked for `Secret`-destined values - e.g. `|v| v` for a driver whose `Share = F`
     /// (`PlainDriver`), or an actual secret-sharing routine for a real MPC driver (see
     /// `tests/rep3_vm.rs`).
     ///
@@ -151,9 +150,9 @@ impl Program {
     /// input's domain is `Local` (inputs cannot be `Local`).
     pub fn classify_inputs<S>(
         &self,
-        values: &[Fr],
-        mut share: impl FnMut(Fr) -> S,
-    ) -> eyre::Result<Vec<InputValue<S>>> {
+        values: &[F],
+        mut share: impl FnMut(F) -> S,
+    ) -> eyre::Result<Vec<InputValue<F, S>>> {
         eyre::ensure!(
             values.len() == self.num_inputs(),
             "expected one value per circuit input ({}), got {}",
@@ -163,9 +162,9 @@ impl Program {
         self.input_domains()
             .iter()
             .zip(values)
-            .map(|(bank, &v)| match bank {
-                Bank::Public => Ok(InputValue::Public(v)),
-                Bank::Shared => Ok(InputValue::Secret(share(v))),
+            .map(|(bank, v)| match bank {
+                Bank::Public => Ok(InputValue::Public(v.clone())),
+                Bank::Shared => Ok(InputValue::Secret(share(v.clone()))),
                 Bank::Local => eyre::bail!("an input's domain cannot be Local"),
             })
             .collect()
@@ -174,12 +173,14 @@ impl Program {
 
 #[cfg(test)]
 mod tests {
+    use ark_bn254::Fr;
+
     use super::*;
     use crate::{ProgramParts, SlotCounts, WitnessSource, program::InputSignal};
 
     /// A program with three `Fr` inputs, `a` (1 element) and `b` (2 elements), all `Public` -
     /// enough for `InputValues`, which never touches instructions, rounds, or gadgets.
-    fn program_with_signals() -> Program {
+    fn program_with_signals() -> Program<Fr> {
         Program::new(ProgramParts {
             instructions: Vec::new(),
             constants: Vec::new(),
@@ -220,7 +221,7 @@ mod tests {
             .classify_inputs(&fr([1, 2, 3]), |v| v)
             .expect("classify_inputs");
 
-        let mut named: BTreeMap<String, Vec<InputValue<Fr>>> = BTreeMap::new();
+        let mut named: BTreeMap<String, Vec<InputValue<Fr, Fr>>> = BTreeMap::new();
         named.insert("a".to_owned(), vec![InputValue::Public(Fr::from(1u64))]);
         named.insert(
             "b".to_owned(),
@@ -243,7 +244,7 @@ mod tests {
     #[test]
     fn named_map_rejects_a_missing_name() {
         let program = program_with_signals();
-        let mut named: BTreeMap<String, Vec<InputValue<Fr>>> = BTreeMap::new();
+        let mut named: BTreeMap<String, Vec<InputValue<Fr, Fr>>> = BTreeMap::new();
         named.insert("a".to_owned(), vec![InputValue::Public(Fr::from(1u64))]);
         let err = named
             .as_inputs(&program)
@@ -255,7 +256,7 @@ mod tests {
     #[test]
     fn named_map_rejects_the_wrong_element_count() {
         let program = program_with_signals();
-        let mut named: BTreeMap<String, Vec<InputValue<Fr>>> = BTreeMap::new();
+        let mut named: BTreeMap<String, Vec<InputValue<Fr, Fr>>> = BTreeMap::new();
         named.insert("a".to_owned(), vec![InputValue::Public(Fr::from(1u64))]);
         named.insert("b".to_owned(), vec![InputValue::Public(Fr::from(2u64))]);
         let err = named
@@ -268,7 +269,7 @@ mod tests {
     #[test]
     fn named_map_rejects_an_undeclared_name() {
         let program = program_with_signals();
-        let mut named: BTreeMap<String, Vec<InputValue<Fr>>> = BTreeMap::new();
+        let mut named: BTreeMap<String, Vec<InputValue<Fr, Fr>>> = BTreeMap::new();
         named.insert("a".to_owned(), vec![InputValue::Public(Fr::from(1u64))]);
         named.insert(
             "b".to_owned(),

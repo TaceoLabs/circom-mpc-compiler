@@ -23,18 +23,18 @@ fn config() -> CompilerConfig {
     config
 }
 
-fn compiled(name: &str) -> Program {
-    circom_mpc_compiler::compile(circuit_path(name), &config())
+fn compiled(name: &str) -> Program<Fr> {
+    circom_mpc_compiler::compile::<Fr>(circuit_path(name), &config())
         .unwrap_or_else(|e| panic!("{name} must compile: {e}"))
 }
 
-fn plain_witness(program: &Program, values: &[Fr]) -> Vec<Fr> {
+fn plain_witness(program: &Program<Fr>, values: &[Fr]) -> Vec<Fr> {
     let inputs = program.classify_inputs(values, |v| v).unwrap();
     Vm::plain(program).run(&inputs).unwrap().into_full()
 }
 
 /// Checks `values` under every sharing against the plain driver.
-fn assert_matches_plain(name: &str, program: &Program, values: &[Fr]) {
+fn assert_matches_plain(name: &str, program: &Program<Fr>, values: &[Fr]) {
     let plain = plain_witness(program, values);
     for sharing in SHARINGS {
         assert_eq!(
@@ -132,7 +132,8 @@ fn all_public_gadget_uses_the_plain_path_under_shamir() {
 
     let mut cfg = config();
     cfg.opt_level = OptLevel::O2;
-    let program = circom_mpc_compiler::compile(circuit_path("gadget_public_test"), &cfg).unwrap();
+    let program =
+        circom_mpc_compiler::compile::<Fr>(circuit_path("gadget_public_test"), &cfg).unwrap();
     assert_matches_plain(
         "gadget_public_test",
         &program,
@@ -151,7 +152,7 @@ struct PrecomputedParty {
 /// exactly what a host does before the values it hashes exist as circuit inputs, then `Vm::run`
 /// consumes it. Returns the reconstructed witness and every party's measured rounds.
 fn run_precomputed(
-    program: &Program,
+    program: &Program<Fr>,
     values: &[Fr],
     sharing: (usize, usize),
     precompute: impl Fn(
@@ -397,7 +398,7 @@ fn execution_error_costs_no_communication() {
                         let mut state = shamir_fixtures::fresh_state(&net, sharing).unwrap();
                         let vm = Vm::shamir(program, &net, &mut state).unwrap();
                         net.reset();
-                        let no_inputs: Vec<InputValue<ShamirPrimeFieldShare<Fr>>> = Vec::new();
+                        let no_inputs: Vec<InputValue<Fr, ShamirPrimeFieldShare<Fr>>> = Vec::new();
                         let error = vm.run(&no_inputs).unwrap_err().to_string();
                         (error, net.rounds())
                     })
@@ -425,7 +426,8 @@ fn reordered_round_operands_run_under_plain_and_shamir() {
         let mut cfg = config();
         cfg.opt_level = opt_level;
         let program =
-            circom_mpc_compiler::compile(circuit_path("wide_schedule_round_order"), &cfg).unwrap();
+            circom_mpc_compiler::compile::<Fr>(circuit_path("wide_schedule_round_order"), &cfg)
+                .unwrap();
         assert_eq!(program.statistics().multiplication_rounds, 1);
         assert_eq!(program.statistics().multiplication_elements, 2);
 

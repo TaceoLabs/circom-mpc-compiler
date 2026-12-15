@@ -1,6 +1,7 @@
 //! Hand-built programs for the Shamir driver's unit tests: only the gadget batches and rounds the
 //! budget counts, with no results and no inputs, so each test states exactly what it draws.
 
+use ark_bn254::Fr;
 use circom_mpc_program::{
     Bank, BatchIdx, BatchKind, GadgetBatch, GadgetKind, Instruction, Program, ProgramParts,
     RoundEntry, RoundIdx, SiteInput, Slot, SlotCounts, WitnessSource,
@@ -50,7 +51,7 @@ pub(super) fn program(
     gadget_batches: Vec<GadgetBatch>,
     round_lengths: &[u32],
     steps: &[Step],
-) -> Program {
+) -> Program<Fr> {
     let mut offset = 0;
     let rounds: Vec<_> = round_lengths
         .iter()

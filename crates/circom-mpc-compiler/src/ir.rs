@@ -4,7 +4,7 @@
 //! address space: a node's position in the graph *is* the identifier of the single value it
 //! produces (its [`ValueId`]).
 
-use ark_bn254::Fr;
+use ark_ff::PrimeField;
 pub(crate) use circom_mpc_program::GadgetKind;
 
 /// Identifies a node in a [`Graph`] and, equivalently, the single value it produces.
@@ -85,11 +85,11 @@ pub(crate) struct GadgetSite {
 /// either rejected outright or, where all its operands are compile-time constants, folded away
 /// before it ever reaches this enum (`frontend::fold`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum Op {
+pub(crate) enum Op<F> {
     /// Reads a circuit input signal.
     Input(SignalIdx),
     /// A field constant.
-    Constant(Fr),
+    Constant(F),
     /// `a + b`.
     Add,
     /// `a - b`.
@@ -118,7 +118,7 @@ pub(crate) enum Op {
     RoundResult(u32),
 }
 
-impl Op {
+impl<F: PrimeField> Op<F> {
     /// The number of operands this op reads, where that is context-free. `None` for
     /// [`Op::Gadget`] (arity is its wrapped component's input count) and [`Op::Round`] (arity is
     /// the number of values reshared together).
@@ -149,15 +149,15 @@ impl Op {
 /// A single node in the graph. `inputs` references other nodes by [`ValueId`]; every reference
 /// must point strictly earlier in the graph, as enforced by graph verification.
 #[derive(Debug, Clone)]
-pub(crate) struct Node {
+pub(crate) struct Node<F> {
     /// The operation this node performs.
-    pub(crate) op: Op,
+    pub(crate) op: Op<F>,
     /// The values this node reads, each a [`ValueId`] pointing strictly earlier in the graph.
     pub(crate) inputs: Vec<ValueId>,
 }
 
-impl Node {
-    pub(crate) fn new(op: Op, inputs: Vec<ValueId>) -> Self {
+impl<F: PrimeField> Node<F> {
+    pub(crate) fn new(op: Op<F>, inputs: Vec<ValueId>) -> Self {
         if let Some(arity) = op.fixed_arity() {
             debug_assert_eq!(
                 inputs.len(),
@@ -171,7 +171,7 @@ impl Node {
 
 /// What a [`Graph::rewrite`] callback decides to do with one original node, in original graph
 /// order.
-pub(crate) enum RewriteAction {
+pub(crate) enum RewriteAction<F> {
     /// Emit the node unchanged (its `inputs`, as seen by the callback, are already remapped to
     /// their new ids).
     Keep,
@@ -181,14 +181,14 @@ pub(crate) enum RewriteAction {
     ReplaceWith(ValueId),
     /// Emit a different node in its place. `node.inputs` must reference only already-emitted
     /// (new-space) values.
-    Emit(Node),
+    Emit(Node<F>),
     /// Emit several nodes in its place; the *last* one is this original node's value (what later
     /// references to it resolve to). Each node's `inputs` may reference any already-emitted value,
     /// including the earlier nodes in this same `Vec` (they are pushed in order, so they are
     /// "already emitted" from the next one's point of view). Used by passes that expand one node
     /// into a small fixed-shape group - e.g. `passes::mpc::mul_split` splitting a secret `Mul` into
     /// its local part, a singleton round, and that round's result.
-    EmitMany(Vec<Node>),
+    EmitMany(Vec<Node<F>>),
 }
 
 /// A list of circuit inputs: (name, witness offset, size).
@@ -197,8 +197,8 @@ pub type InputList = Vec<(String, usize, usize)>;
 /// The compiled, flattened circuit: one value graph plus the metadata needed to feed it inputs
 /// and read back a witness.
 #[derive(Clone)]
-pub struct Graph {
-    nodes: Vec<Node>,
+pub struct Graph<F> {
+    nodes: Vec<Node<F>>,
     /// Circuit-level sinks: which signal each output value is written to. Every subcomponent's
     /// input and output signal is also recorded here (not just main's declared outputs), because
     /// circom's witness vector addresses every signal in the circuit, not only main's I/O.
@@ -232,8 +232,8 @@ pub struct Graph {
 /// The pieces a fresh, not-yet-lowered [`Graph`] is built from. Defaults to an empty graph, so
 /// call sites only set the fields they care about.
 #[derive(Default)]
-pub(crate) struct GraphParts {
-    pub(crate) nodes: Vec<Node>,
+pub(crate) struct GraphParts<F> {
+    pub(crate) nodes: Vec<Node<F>>,
     pub(crate) outputs: Vec<(SignalIdx, ValueId)>,
     pub(crate) gadget_sites: Vec<GadgetSite>,
     pub(crate) signal_to_witness: Vec<usize>,
@@ -245,8 +245,8 @@ pub(crate) struct GraphParts {
     pub(crate) num_signals: usize,
 }
 
-impl From<GraphParts> for Graph {
-    fn from(parts: GraphParts) -> Self {
+impl<F: PrimeField> From<GraphParts<F>> for Graph<F> {
+    fn from(parts: GraphParts<F>) -> Self {
         let GraphParts {
             nodes,
             outputs,
@@ -275,10 +275,10 @@ impl From<GraphParts> for Graph {
     }
 }
 
-impl Graph {
+impl<F: PrimeField> Graph<F> {
     /// Builds a fresh, not-yet-lowered (no rounds) graph - the frontend's output, and what
     /// pass-level unit tests build by hand to exercise a single pass in isolation.
-    pub(crate) fn from_parts(parts: GraphParts) -> Self {
+    pub(crate) fn from_parts(parts: GraphParts<F>) -> Self {
         Self::from(parts)
     }
 
@@ -286,7 +286,7 @@ impl Graph {
         self.nodes.len()
     }
 
-    pub(crate) fn nodes(&self) -> &[Node] {
+    pub(crate) fn nodes(&self) -> &[Node<F>] {
         &self.nodes
     }
 
@@ -369,7 +369,7 @@ impl Graph {
     /// node an output still depends on is a caller bug, and panics loudly). For passes whose
     /// transformation isn't a node-for-node substitution and so cannot use [`Graph::rewrite`]
     /// (`round_schedule` merges nodes, which changes arity).
-    pub(crate) fn rebuild_nodes(&mut self, nodes: Vec<Node>, remap: &[Option<ValueId>]) {
+    pub(crate) fn rebuild_nodes(&mut self, nodes: Vec<Node<F>>, remap: &[Option<ValueId>]) {
         self.nodes = nodes;
         for (_, value) in &mut self.outputs {
             *value =
@@ -448,7 +448,7 @@ impl Graph {
     /// return value.
     pub(crate) fn rewrite(
         &mut self,
-        mut f: impl FnMut(ValueId, &Node, &[Node]) -> RewriteAction,
+        mut f: impl FnMut(ValueId, &Node<F>, &[Node<F>]) -> RewriteAction<F>,
     ) -> bool {
         let old_len = self.nodes.len();
         let mut remap: Vec<Option<ValueId>> = vec![None; old_len];
@@ -499,7 +499,7 @@ impl Graph {
     }
 }
 
-impl std::fmt::Debug for Graph {
+impl<F: PrimeField> std::fmt::Debug for Graph<F> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         writeln!(f, "=== graph ({} nodes) ===", self.nodes.len())?;
         for (idx, node) in self.nodes.iter().enumerate() {
@@ -521,7 +521,7 @@ mod tests {
 
     // x0 = Input(0); x1 = Constant(2); x2 = Add(x0, x1); x3 = Mul(x0, x1) [dead: no output uses it]
     // output signal 0 <- x2
-    fn sample_graph() -> Graph {
+    fn sample_graph() -> Graph<Fr> {
         let nodes = vec![
             Node::new(Op::Input(SignalIdx::new(0)), vec![]),
             Node::new(Op::Constant(Fr::from(2u64)), vec![]),

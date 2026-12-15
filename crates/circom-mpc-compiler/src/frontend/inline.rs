@@ -12,6 +12,7 @@
 //! (`local_writes`), regardless of nesting level - so a subcomponent reading back its own output
 //! signal resolves the same way a top-level circuit does.
 
+use ark_ff::PrimeField;
 use rustc_hash::FxHashMap;
 
 use super::build::{GadgetInstance, SubGraphInstance, TemplateGraph, TemplateOp};
@@ -29,11 +30,11 @@ use crate::ir::{self, GadgetId, GadgetSite, Op, SignalIdx, ValueId};
 ///
 /// Returns this template's own output-port map, so a caller holding a `SubCmpOutput` reference
 /// can resolve it once this call returns.
-pub(super) fn inline_template(
-    nodes: &mut Vec<ir::Node>,
+pub(super) fn inline_template<F: PrimeField>(
+    nodes: &mut Vec<ir::Node<F>>,
     outputs: &mut Vec<(SignalIdx, ValueId)>,
     gadget_sites: &mut Vec<GadgetSite>,
-    template: TemplateGraph,
+    template: TemplateGraph<F>,
     signal_offset: usize,
     is_root: bool,
     input_mapping: &FxHashMap<usize, ValueId>,
@@ -160,11 +161,11 @@ pub(super) fn inline_template(
 /// template that itself instantiates a leaf): the leaf's offset must accumulate the mid template's
 /// own placement, or the leaf's signals collide with whatever unrelated signal happens to occupy that
 /// low, unadjusted offset elsewhere in the flat witness - a silently wrong witness, not a panic.
-fn inline_sub_graph_instance(
-    nodes: &mut Vec<ir::Node>,
+fn inline_sub_graph_instance<F: PrimeField>(
+    nodes: &mut Vec<ir::Node<F>>,
     outputs: &mut Vec<(SignalIdx, ValueId)>,
     gadget_sites: &mut Vec<GadgetSite>,
-    instance: SubGraphInstance,
+    instance: SubGraphInstance<F>,
     parent_offset: usize,
     sub_cmp_inputs: &FxHashMap<usize, ValueId>,
 ) -> FxHashMap<usize, ValueId> {
@@ -197,8 +198,8 @@ fn inline_sub_graph_instance(
 /// slots `0..num_outputs` are the gadget's own outputs (signals `signal_offset ..`), slots
 /// `num_outputs..` are its subtree's intermediate signals in flat order (signals
 /// `signal_offset + num_outputs + num_inputs ..`).
-fn inline_gadget(
-    nodes: &mut Vec<ir::Node>,
+fn inline_gadget<F: PrimeField>(
+    nodes: &mut Vec<ir::Node<F>>,
     outputs: &mut Vec<(SignalIdx, ValueId)>,
     gadget_sites: &mut Vec<GadgetSite>,
     site: GadgetInstance,

@@ -1,18 +1,17 @@
 //! Poseidon2 traces in the Shamir domain: the same walk as the rep3 one, with the s-box layer
 //! backed by `r..r^5` masks that are shared with Shamir.
 
-use ark_bn254::Fr;
 use mpc_core::protocols::shamir::{
     self, ShamirPrimeFieldShare, ShamirState, network::ShamirNetworkExt as _,
 };
 
 use super::{MaskPool, Ops, RequestPlan, SboxTrace, SiteOutput};
-use crate::gadgets::linear::ShamirLinear;
+use crate::{VmField, gadgets::linear::ShamirLinear};
 
-type Share = ShamirPrimeFieldShare<Fr>;
+type Share<F> = ShamirPrimeFieldShare<F>;
 
 /// The masks of a program execution in the Shamir domain.
-pub(crate) type ShamirPoseidon2Preprocessing = MaskPool<Share>;
+pub(crate) type ShamirPoseidon2Preprocessing<F> = MaskPool<Share<F>>;
 
 /// How many correlated randomness pairs [`preprocess_shamir`] consumes for `total_elements`
 /// masks: one per mask for `r`, then one per multiplication for `r²`, `r⁴`, `r³` and `r⁵`.
@@ -23,11 +22,11 @@ pub(crate) fn preprocessing_pairs(total_elements: usize) -> Option<usize> {
 /// Prepares `r, r², r³, r⁴, r⁵` for a complete program execution in exactly three
 /// multiplication rounds, independent of `total_elements`. A zero budget performs no network
 /// operation.
-pub(crate) fn preprocess_shamir<N: mpc_net::Network>(
+pub(crate) fn preprocess_shamir<F: VmField, N: mpc_net::Network>(
     total_elements: usize,
     net: &N,
-    state: &mut ShamirState<Fr>,
-) -> eyre::Result<ShamirPoseidon2Preprocessing> {
+    state: &mut ShamirState<F>,
+) -> eyre::Result<ShamirPoseidon2Preprocessing<F>> {
     use shamir::arithmetic;
 
     if total_elements == 0 {
@@ -47,16 +46,16 @@ pub(crate) fn preprocess_shamir<N: mpc_net::Network>(
 }
 
 /// Shamir backend. The s-box uses the same masked opening as rep3: one round per layer.
-struct ShamirOps<'a, N: mpc_net::Network> {
+struct ShamirOps<'a, F: VmField, N: mpc_net::Network> {
     net: &'a N,
-    state: &'a mut ShamirState<Fr>,
-    pool: &'a mut ShamirPoseidon2Preprocessing,
+    state: &'a mut ShamirState<F>,
+    pool: &'a mut ShamirPoseidon2Preprocessing<F>,
 }
 
-impl<N: mpc_net::Network> Ops for ShamirOps<'_, N> {
-    type V = Share;
+impl<N: mpc_net::Network, F: VmField> Ops<F> for ShamirOps<'_, F, N> {
+    type V = Share<F>;
 
-    fn public(&mut self, c: Fr) -> Self::V {
+    fn public(&mut self, c: F) -> Self::V {
         shamir::arithmetic::promote_to_trivial_share(c)
     }
 
@@ -64,11 +63,11 @@ impl<N: mpc_net::Network> Ops for ShamirOps<'_, N> {
         shamir::arithmetic::add(*a, *b)
     }
 
-    fn add_public(&mut self, a: &Self::V, c: Fr) -> Self::V {
+    fn add_public(&mut self, a: &Self::V, c: F) -> Self::V {
         shamir::arithmetic::add_public(*a, c)
     }
 
-    fn mul_public(&mut self, a: &Self::V, c: Fr) -> Self::V {
+    fn mul_public(&mut self, a: &Self::V, c: F) -> Self::V {
         shamir::arithmetic::mul_public(*a, c)
     }
 
@@ -93,32 +92,32 @@ impl<N: mpc_net::Network> Ops for ShamirOps<'_, N> {
 
 /// Sparse-trace path backed by a caller-owned, program-wide preprocessing pool. It spends only the
 /// online `8 + partial_rounds(t)` rounds; preparation is deliberately outside this call.
-pub(crate) fn shamir_trace_requested_preprocessed<N: mpc_net::Network>(
+pub(crate) fn shamir_trace_requested_preprocessed<F: VmField, N: mpc_net::Network>(
     t: usize,
-    states: &[Share],
+    states: &[Share<F>],
     net: &N,
-    state: &mut ShamirState<Fr>,
-    preprocessing: &mut ShamirPoseidon2Preprocessing,
+    state: &mut ShamirState<F>,
+    preprocessing: &mut ShamirPoseidon2Preprocessing<F>,
     result_requests: &[u32],
     result_offsets: &[u32],
-) -> eyre::Result<Vec<Share>> {
+) -> eyre::Result<Vec<Share<F>>> {
     let sites = super::check_width(t, states.len())?;
     let slots = super::result_slots(t);
     let plan = RequestPlan::new(sites, slots, result_requests, result_offsets)?;
-    let mut out = vec![Share::default(); result_requests.len()];
+    let mut out = vec![Share::<F>::default(); result_requests.len()];
     shamir_walk(t, states, net, state, preprocessing, plan.outputs(&mut out))?;
     Ok(out)
 }
 
 /// Walks every site of `states` (already width-checked) into its `outputs` entry, spending exactly
 /// its pool slice.
-fn shamir_walk<N: mpc_net::Network>(
+fn shamir_walk<F: VmField, N: mpc_net::Network>(
     t: usize,
-    states: &[Share],
+    states: &[Share<F>],
     net: &N,
-    state: &mut ShamirState<Fr>,
-    preprocessing: &mut ShamirPoseidon2Preprocessing,
-    outputs: Vec<SiteOutput<'_, Share>>,
+    state: &mut ShamirState<F>,
+    preprocessing: &mut ShamirPoseidon2Preprocessing<F>,
+    outputs: Vec<SiteOutput<'_, Share<F>>>,
 ) -> eyre::Result<()> {
     let mut ops = ShamirOps {
         net,
@@ -134,12 +133,12 @@ fn shamir_walk<N: mpc_net::Network>(
 /// permutations inside the VM: one reservation of pairs and 3 multiplication rounds (once per
 /// `new`) plus `8 + partial_rounds(t)` online rounds per [`Self::trace`] call, however many sites
 /// it covers.
-pub struct ShamirPoseidon2Service {
+pub struct ShamirPoseidon2Service<F: VmField> {
     t: usize,
-    preprocessing: ShamirPoseidon2Preprocessing,
+    preprocessing: ShamirPoseidon2Preprocessing<F>,
 }
 
-impl ShamirPoseidon2Service {
+impl<F: VmField> ShamirPoseidon2Service<F> {
     /// Prepares the correlated randomness for `sites` sites' worth of Poseidon2(t) traces: one
     /// reservation of the pairs it needs, then exactly 3 multiplication rounds.
     ///
@@ -151,7 +150,7 @@ impl ShamirPoseidon2Service {
         t: usize,
         sites: usize,
         net: &N,
-        state: &mut ShamirState<Fr>,
+        state: &mut ShamirState<F>,
     ) -> eyre::Result<Self> {
         crate::gadgets::shamir_threshold(state)?;
         let masks = super::mask_elements(t, sites)?;
@@ -175,10 +174,10 @@ impl ShamirPoseidon2Service {
     pub fn trace<N: mpc_net::Network>(
         &mut self,
         t: usize,
-        states: &[circom_mpc_program::InputValue<Share>],
+        states: &[circom_mpc_program::InputValue<F, Share<F>>],
         net: &N,
-        state: &mut ShamirState<Fr>,
-    ) -> eyre::Result<Vec<crate::SiteTrace<Share>>> {
+        state: &mut ShamirState<F>,
+    ) -> eyre::Result<Vec<crate::SiteTrace<Share<F>>>> {
         eyre::ensure!(
             t == self.t,
             "ShamirPoseidon2Service was prepared for t={}, called with t={t}",
@@ -246,12 +245,12 @@ mod tests {
     /// One pool sized for `sites` sites and one requested trace, the way the Shamir driver runs it.
     fn shamir_requested<N: mpc_net::Network>(
         t: usize,
-        shares: &[Share],
+        shares: &[Share<Fr>],
         net: &N,
         state: &mut ShamirState<Fr>,
         requests: &[u32],
         offsets: &[u32],
-    ) -> eyre::Result<Vec<Share>> {
+    ) -> eyre::Result<Vec<Share<Fr>>> {
         let sites = poseidon2::check_width(t, shares.len())?;
         let masks = poseidon2::mask_elements(t, sites)?;
         state.reserve(net, preprocessing_pairs(masks).expect("small budget"))?;

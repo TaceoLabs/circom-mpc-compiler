@@ -23,10 +23,10 @@ mod common;
 
 use common::{circuit_path, inputs_from_test_name, libs_path, manifest_dir};
 
-fn compiled(name: &str) -> Program {
+fn compiled(name: &str) -> Program<Fr> {
     let mut config = CompilerConfig::default();
     config.link_library.push(libs_path());
-    circom_mpc_compiler::compile(circuit_path(name), &config)
+    circom_mpc_compiler::compile::<Fr>(circuit_path(name), &config)
         .unwrap_or_else(|e| panic!("{name} must compile: {e}"))
 }
 

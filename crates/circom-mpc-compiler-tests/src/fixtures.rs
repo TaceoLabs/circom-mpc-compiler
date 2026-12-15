@@ -5,9 +5,8 @@
 /// witness.
 #[cfg(feature = "local")]
 pub mod rep3 {
-    use ark_bn254::Fr;
     use circom_mpc_program::{Bank, Program};
-    use circom_mpc_vm::Vm;
+    use circom_mpc_vm::{Vm, VmField};
     use mpc_core::protocols::rep3::{
         Rep3PrimeFieldShare, Rep3State, combine_field_elements, conversion::A2BType,
         share_field_element,
@@ -17,11 +16,11 @@ pub mod rep3 {
     /// Stitches one party's opened `public_inputs` prefix (identical across parties) back together
     /// with the three parties' secret-shared remainders, reconstructing the full flat witness in
     /// original witness order.
-    fn combine_witness(
-        w0: circom_mpc_vm::Witness<Rep3PrimeFieldShare<Fr>>,
-        w1: circom_mpc_vm::Witness<Rep3PrimeFieldShare<Fr>>,
-        w2: circom_mpc_vm::Witness<Rep3PrimeFieldShare<Fr>>,
-    ) -> Vec<Fr> {
+    fn combine_witness<F: VmField>(
+        w0: circom_mpc_vm::Witness<F, Rep3PrimeFieldShare<F>>,
+        w1: circom_mpc_vm::Witness<F, Rep3PrimeFieldShare<F>>,
+        w2: circom_mpc_vm::Witness<F, Rep3PrimeFieldShare<F>>,
+    ) -> Vec<F> {
         let mut full = w0.public_inputs;
         full.extend(combine_field_elements(
             &w0.witness,
@@ -33,7 +32,10 @@ pub mod rep3 {
 
     /// One `[share; 3]` triple per `Shared`-domain input, in the order `Program::classify_inputs`
     /// visits them - each party takes its own component.
-    pub fn share_inputs(program: &Program, values: &[Fr]) -> Vec<[Rep3PrimeFieldShare<Fr>; 3]> {
+    pub fn share_inputs<F: VmField>(
+        program: &Program<F>,
+        values: &[F],
+    ) -> Vec<[Rep3PrimeFieldShare<F>; 3]> {
         let mut rng = rand::thread_rng();
         program
             .input_domains()
@@ -45,17 +47,17 @@ pub mod rep3 {
     }
 
     /// Runs `values` through real 3-party rep3 and returns the reconstructed witness.
-    pub fn run_witness(program: &Program, values: &[Fr]) -> Vec<Fr> {
+    pub fn run_witness<F: VmField>(program: &Program<F>, values: &[F]) -> Vec<F> {
         run_witness_with_shares(program, values, &share_inputs(program, values))
     }
 
     /// [`run_witness`] with caller-supplied input shares, for callers that reuse the same shares
     /// across repeated runs instead of resharing every time.
-    pub fn run_witness_with_shares(
-        program: &Program,
-        values: &[Fr],
-        shares: &[[Rep3PrimeFieldShare<Fr>; 3]],
-    ) -> Vec<Fr> {
+    pub fn run_witness_with_shares<F: VmField>(
+        program: &Program<F>,
+        values: &[F],
+        shares: &[[Rep3PrimeFieldShare<F>; 3]],
+    ) -> Vec<F> {
         let networks = LocalNetwork::new(3);
         let witnesses: Vec<_> = std::thread::scope(|scope| {
             networks
@@ -91,19 +93,19 @@ pub mod rep3 {
     /// [`run_witness`], additionally reporting each party's network rounds, split into
     /// (driver preparation, online execution). Online now includes the closing `open` of the
     /// public-witness prefix that `Vm::run` performs internally.
-    pub fn run_witness_counted(
-        program: &Program,
-        values: &[Fr],
-    ) -> (Vec<Fr>, [usize; 3], [usize; 3]) {
+    pub fn run_witness_counted<F: VmField>(
+        program: &Program<F>,
+        values: &[F],
+    ) -> (Vec<F>, [usize; 3], [usize; 3]) {
         run_counted(program, values, false)
     }
 
     /// [`run_witness_counted`] through [`Vm::run_checked`], so online rounds include the
     /// cross-party consistency check.
-    pub fn run_witness_counted_checked(
-        program: &Program,
-        values: &[Fr],
-    ) -> (Vec<Fr>, [usize; 3], [usize; 3]) {
+    pub fn run_witness_counted_checked<F: VmField>(
+        program: &Program<F>,
+        values: &[F],
+    ) -> (Vec<F>, [usize; 3], [usize; 3]) {
         run_counted(program, values, true)
     }
 
@@ -111,10 +113,10 @@ pub mod rep3 {
     /// public inputs in `values[i]`. Secret inputs are shared from `values[0]` according to
     /// `programs[0]`, so all three programs must declare the same input domains. Returns each
     /// party's own result, so a test can check that every party aborts.
-    pub fn run_checked_per_party(
-        programs: [&Program; 3],
-        values: [&[Fr]; 3],
-    ) -> [eyre::Result<circom_mpc_vm::Witness<Rep3PrimeFieldShare<Fr>>>; 3] {
+    pub fn run_checked_per_party<F: VmField>(
+        programs: [&Program<F>; 3],
+        values: [&[F]; 3],
+    ) -> [eyre::Result<circom_mpc_vm::Witness<F, Rep3PrimeFieldShare<F>>>; 3] {
         let shares = share_inputs(programs[0], values[0]);
         let networks = LocalNetwork::new(3);
         let results: Vec<_> = std::thread::scope(|scope| {
@@ -146,11 +148,11 @@ pub mod rep3 {
             .unwrap_or_else(|_| unreachable!("exactly three parties"))
     }
 
-    fn run_counted(
-        program: &Program,
-        values: &[Fr],
+    fn run_counted<F: VmField>(
+        program: &Program<F>,
+        values: &[F],
         checked: bool,
-    ) -> (Vec<Fr>, [usize; 3], [usize; 3]) {
+    ) -> (Vec<F>, [usize; 3], [usize; 3]) {
         use circom_mpc_vm::counting_net::CountingNet;
 
         let shares = share_inputs(program, values);
@@ -203,9 +205,8 @@ pub mod rep3 {
 /// and any threshold `t` with `1 <= t` and `2t + 1 <= n`.
 #[cfg(feature = "local")]
 pub mod shamir {
-    use ark_bn254::Fr;
     use circom_mpc_program::{Bank, Program};
-    use circom_mpc_vm::{Vm, Witness};
+    use circom_mpc_vm::{Vm, VmField, Witness};
     use mpc_core::protocols::shamir::{
         self, ShamirPreprocessing, ShamirPrimeFieldShare, ShamirState,
     };
@@ -216,22 +217,22 @@ pub mod shamir {
 
     /// A fresh [`ShamirState`] for this party, with no preprocessing: everything the VM needs is
     /// prepared by its driver.
-    pub fn fresh_state<N: mpc_net::Network>(
+    pub fn fresh_state<F: VmField, N: mpc_net::Network>(
         net: &N,
         (parties, threshold): (usize, usize),
-    ) -> eyre::Result<ShamirState<Fr>> {
+    ) -> eyre::Result<ShamirState<F>> {
         let preprocessing = ShamirPreprocessing::new(parties, threshold, 0, net)?;
         Ok(ShamirState::from(preprocessing))
     }
 
     /// One row per party, holding that party's share of every `Shared`-domain input, in the order
     /// `Program::classify_inputs` visits them.
-    pub fn share_inputs(
-        program: &Program,
-        values: &[Fr],
+    pub fn share_inputs<F: VmField>(
+        program: &Program<F>,
+        values: &[F],
         (parties, threshold): (usize, usize),
-    ) -> Vec<Vec<ShamirPrimeFieldShare<Fr>>> {
-        let shared: Vec<Fr> = program
+    ) -> Vec<Vec<ShamirPrimeFieldShare<F>>> {
+        let shared: Vec<F> = program
             .input_domains()
             .iter()
             .zip(values)
@@ -243,10 +244,10 @@ pub mod shamir {
 
     /// Stitches the parties' identical `public_inputs` prefix back together with their
     /// secret-shared remainders, reconstructing the full flat witness in original witness order.
-    pub fn combine_witness(
-        witnesses: Vec<Witness<ShamirPrimeFieldShare<Fr>>>,
+    pub fn combine_witness<F: VmField>(
+        witnesses: Vec<Witness<F, ShamirPrimeFieldShare<F>>>,
         threshold: usize,
-    ) -> Vec<Fr> {
+    ) -> Vec<F> {
         let coeffs: Vec<usize> = (1..=witnesses.len()).collect();
         let mut full = witnesses[0].public_inputs.clone();
         let shares: Vec<_> = witnesses.into_iter().map(|w| w.witness).collect();
@@ -262,7 +263,11 @@ pub mod shamir {
     /// # Panics
     ///
     /// Panics if any party fails.
-    pub fn run_witness(program: &Program, values: &[Fr], sharing: (usize, usize)) -> Vec<Fr> {
+    pub fn run_witness<F: VmField>(
+        program: &Program<F>,
+        values: &[F],
+        sharing: (usize, usize),
+    ) -> Vec<F> {
         let shares = share_inputs(program, values, sharing);
         let witnesses: Vec<_> = std::thread::scope(|scope| {
             LocalNetwork::new(sharing.0)
@@ -303,11 +308,11 @@ pub mod shamir {
     /// # Panics
     ///
     /// Panics if any party fails.
-    pub fn run_witness_counted(
-        program: &Program,
-        values: &[Fr],
+    pub fn run_witness_counted<F: VmField>(
+        program: &Program<F>,
+        values: &[F],
         sharing: (usize, usize),
-    ) -> (Vec<Fr>, Vec<Rounds>) {
+    ) -> (Vec<F>, Vec<Rounds>) {
         use circom_mpc_vm::counting_net::CountingNet;
 
         let shares = share_inputs(program, values, sharing);
@@ -353,11 +358,11 @@ pub mod shamir {
     /// # Panics
     ///
     /// Panics if `programs` and `values` do not both have one entry per party.
-    pub fn run_checked_per_party(
-        programs: &[&Program],
-        values: &[&[Fr]],
+    pub fn run_checked_per_party<F: VmField>(
+        programs: &[&Program<F>],
+        values: &[&[F]],
         threshold: usize,
-    ) -> Vec<eyre::Result<Witness<ShamirPrimeFieldShare<Fr>>>> {
+    ) -> Vec<eyre::Result<Witness<F, ShamirPrimeFieldShare<F>>>> {
         let parties = programs.len();
         assert_eq!(values.len(), parties, "one value list per party");
         let sharing = (parties, threshold);

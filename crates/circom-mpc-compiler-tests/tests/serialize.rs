@@ -9,17 +9,17 @@ use circom_mpc_program::{
 use circom_mpc_vm::Vm;
 
 /// Compiles one fixture through the public path used by serialized programs.
-fn program(circuit: &str) -> Program {
+fn program(circuit: &str) -> Program<Fr> {
     let root = env!("CARGO_MANIFEST_DIR");
     let mut config = CompilerConfig::default();
     config
         .link_library
         .push(format!("{root}/../../circuits/node_modules/").into());
-    circom_mpc_compiler::compile(format!("{root}/../../circuits/{circuit}.circom"), &config)
+    circom_mpc_compiler::compile::<Fr>(format!("{root}/../../circuits/{circuit}.circom"), &config)
         .unwrap()
 }
 
-fn witness(program: &Program, inputs: &[Fr]) -> Vec<Fr> {
+fn witness(program: &Program<Fr>, inputs: &[Fr]) -> Vec<Fr> {
     let inputs = program.classify_inputs(inputs, |v| v).unwrap();
     Vm::plain(program).run(&inputs).unwrap().into_full()
 }
@@ -45,7 +45,7 @@ fn round_trips_a_program_with_a_round_byte_identically() {
     );
     let mut bytes = Vec::new();
     original.write(&mut bytes).unwrap();
-    assert_eq!(&bytes[8..12], &1u32.to_le_bytes());
+    assert_eq!(&bytes[8..12], &2u32.to_le_bytes());
     let read_back = Program::read(&mut bytes.as_slice()).unwrap();
 
     let inputs = [Fr::from(5u64), Fr::from(10u64)];
@@ -76,7 +76,7 @@ fn round_trips_input_signal_names() {
         .classify_inputs(&positional_values, |v| v)
         .unwrap();
 
-    let mut named: BTreeMap<String, Vec<InputValue<Fr>>> = BTreeMap::new();
+    let mut named: BTreeMap<String, Vec<InputValue<Fr, Fr>>> = BTreeMap::new();
     for signal in read_back.input_signals() {
         let values = (signal.offset..signal.offset + signal.size)
             .map(|i| positional[i].clone())
@@ -85,7 +85,7 @@ fn round_trips_input_signal_names() {
     }
     let via_map = named.as_inputs(&read_back).unwrap();
 
-    fn unwrap(v: &InputValue<Fr>) -> Fr {
+    fn unwrap(v: &InputValue<Fr, Fr>) -> Fr {
         match v {
             InputValue::Public(v) | InputValue::Secret(v) => *v,
         }

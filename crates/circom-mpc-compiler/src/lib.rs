@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 
+use circom_mpc_program::{CircomField, Program};
 use serde::{Deserialize, Serialize};
 
 mod codegen;
@@ -72,35 +73,31 @@ impl Default for CompilerConfig {
 
 /// Parses and type-checks `file`, then runs the optimization/MPC-lowering passes over the
 /// resulting graph.
-fn build<Pth>(
-    file: Pth,
+fn build<F: CircomField>(
+    file: impl Into<PathBuf>,
     config: &CompilerConfig,
-) -> eyre::Result<(ir::Graph, Vec<GadgetSubstitution>)>
-where
-    PathBuf: From<Pth>,
-    Pth: std::fmt::Debug,
-{
+) -> eyre::Result<(ir::Graph<F>, Vec<GadgetSubstitution>)> {
     tracing::debug!("compiler starts parsing..");
     let opt_level = config.opt_level;
     let (mut graph, substitutions) =
-        frontend::build_graph(PathBuf::from(file).display().to_string(), config)?;
+        frontend::build_graph(file.into().display().to_string(), config)?;
     tracing::debug!("graph before passes:\n{:?}", graph);
     passes::PassManager::for_opt_level(opt_level).run(&mut graph);
     Ok((graph, substitutions))
 }
 
-/// Parses, type-checks and lowers `file` into a `circom_mpc_program::Program`, runnable via
-/// `circom_mpc_vm::Vm::run` against the plain or rep3 driver.
+/// Parses, type-checks and lowers `file` into a `circom_mpc_program::Program` over the field `F`
+/// (e.g. `compile::<ark_bn254::Fr>(..)`), runnable via `circom_mpc_vm::Vm::run` against the plain
+/// or rep3 driver.
 ///
 /// # Errors
 ///
 /// Returns an error if `file` fails to parse, type-check, or build into a graph, or if a pass or
 /// codegen fails.
-pub fn compile<Pth>(file: Pth, config: &CompilerConfig) -> eyre::Result<circom_mpc_program::Program>
-where
-    PathBuf: From<Pth>,
-    Pth: std::fmt::Debug,
-{
+pub fn compile<F: CircomField>(
+    file: impl Into<PathBuf>,
+    config: &CompilerConfig,
+) -> eyre::Result<Program<F>> {
     compile_with_report(file, config).map(|(program, _)| program)
 }
 
@@ -111,14 +108,10 @@ where
 /// # Errors
 ///
 /// Everything [`compile`] returns.
-pub fn compile_with_report<Pth>(
-    file: Pth,
+pub fn compile_with_report<F: CircomField>(
+    file: impl Into<PathBuf>,
     config: &CompilerConfig,
-) -> eyre::Result<(circom_mpc_program::Program, Vec<GadgetSubstitution>)>
-where
-    PathBuf: From<Pth>,
-    Pth: std::fmt::Debug,
-{
+) -> eyre::Result<(Program<F>, Vec<GadgetSubstitution>)> {
     let (graph, substitutions) = build(file, config)?;
     let program = codegen::compile(&graph)?;
     tracing::debug!("compiled: {:?}", program.statistics());

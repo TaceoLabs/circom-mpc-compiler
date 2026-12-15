@@ -10,12 +10,14 @@ mod mul_split;
 mod round_schedule;
 mod wide_schedule;
 
+use ark_ff::PrimeField;
+
 use super::PassFn;
 
 /// The lowering pipeline, in order: split every secret multiplication into its local and network
 /// parts, batch the resulting rounds by multiplicative depth, then widen same-depth public gadget
 /// batches.
-pub(super) fn pipeline() -> Vec<(&'static str, PassFn)> {
+pub(super) fn pipeline<F: PrimeField>() -> Vec<(&'static str, PassFn<F>)> {
     vec![
         ("mpc::mul_split", mul_split::run),
         ("mpc::round_schedule", round_schedule::run),

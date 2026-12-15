@@ -12,10 +12,10 @@ mod common;
 
 use common::{circuit_path, libs_path};
 
-fn compile(circuit: &str) -> Program {
+fn compile(circuit: &str) -> Program<Fr> {
     let mut config = CompilerConfig::default();
     config.link_library.push(libs_path());
-    circom_mpc_compiler::compile(circuit_path(circuit), &config).unwrap()
+    circom_mpc_compiler::compile::<Fr>(circuit_path(circuit), &config).unwrap()
 }
 
 fn fr(values: [u64; 2]) -> [Fr; 2] {
@@ -181,7 +181,7 @@ fn program_digest_survives_a_serialization_round_trip() {
     let program = compile("multiplier2_public");
     let mut bytes = Vec::new();
     program.write(&mut bytes).unwrap();
-    let read = Program::read(&mut bytes.as_slice()).unwrap();
+    let read = Program::<Fr>::read(&mut bytes.as_slice()).unwrap();
     assert_eq!(read.digest(), program.digest());
 }
 
@@ -310,5 +310,35 @@ mod shamir {
         for error in &errors[..PARTIES - 1] {
             assert!(error.contains("consistency check failed"), "{error}");
         }
+    }
+}
+
+/// Rep3 prepares its Poseidon2 masks after the check, not when the `Vm` is built: parties whose
+/// programs draw different mask budgets would otherwise exchange preprocessing of different shapes
+/// and fail with a network error, or block, instead of aborting here. BN254 only, since
+/// `Poseidon2` asserts its field.
+#[test]
+fn rep3_party_whose_program_draws_a_different_poseidon2_budget_aborts_every_party() {
+    use ark_bn254::Fr;
+
+    let compile = |circuit: &str| {
+        let mut config = CompilerConfig::default();
+        config.link_library.push(libs_path());
+        circom_mpc_compiler::compile::<Fr>(circuit_path(circuit), &config).unwrap()
+    };
+    let program = compile("gadget_poseidon2_test");
+    let other = compile("gadget_poseidon2_twice_test");
+    assert_eq!(program.input_domains(), other.input_domains());
+    let values = [1u64, 2, 3].map(Fr::from);
+    let values: &[Fr] = &values;
+    for (party, result) in run_checked_per_party([&program, &other, &program], [values; 3])
+        .into_iter()
+        .enumerate()
+    {
+        let err = result.expect_err("every party must abort when any party disagrees");
+        assert!(
+            err.to_string().contains("consistency check failed"),
+            "party {party}: {err}"
+        );
     }
 }

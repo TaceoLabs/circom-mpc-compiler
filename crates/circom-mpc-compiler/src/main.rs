@@ -8,7 +8,8 @@
 use std::{fs::File, io::BufWriter, path::PathBuf};
 
 use circom_mpc_compiler::{CompilerConfig, OptLevel};
-use clap::Parser;
+use circom_mpc_program::CircomField;
+use clap::{Parser, ValueEnum};
 
 fn version() -> String {
     format!(
@@ -16,6 +17,17 @@ fn version() -> String {
         env!("CARGO_PKG_VERSION"),
         option_env!("GIT_HASH").unwrap_or(git_version::git_version!(fallback = "UNKNOWN"))
     )
+}
+
+/// The curve whose scalar field a circuit is compiled over. The compiled program records it, and
+/// can only be read and run as a program over that field.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum Curve {
+    /// BN254, circom's `bn128`.
+    Bn254,
+    /// BLS12-381, circom's `bls12381`.
+    #[value(name = "bls12-381")]
+    Bls12381,
 }
 
 #[derive(Parser)]
@@ -31,6 +43,9 @@ struct Cli {
     /// extension, in the current directory.
     #[arg(short, long)]
     output: Option<PathBuf>,
+    /// The curve whose scalar field the circuit is compiled over.
+    #[arg(long, value_enum, default_value_t = Curve::Bn254)]
+    curve: Curve,
     /// TOML file deserialized into `CompilerConfig`. CLI flags below are applied on top of it.
     #[arg(long)]
     config: Option<PathBuf>,
@@ -120,10 +135,26 @@ fn main() -> eyre::Result<()> {
     let config = build_config(&cli)?;
     let out = output_path(&cli);
 
-    let program = circom_mpc_compiler::compile(&cli.circuit, &config)?;
+    match cli.curve {
+        Curve::Bn254 => compile_and_write::<ark_bn254::Fr>(&cli, &config, &out),
+        Curve::Bls12381 => compile_and_write::<ark_bls12_381::Fr>(&cli, &config, &out),
+    }
+}
+
+/// Compiles `cli.circuit` over `F` and writes the program to `out`.
+fn compile_and_write<F: CircomField>(
+    cli: &Cli,
+    config: &CompilerConfig,
+    out: &std::path::Path,
+) -> eyre::Result<()> {
+    let program = circom_mpc_compiler::compile::<F>(&cli.circuit, config)?;
 
     let stats = program.statistics();
-    tracing::info!("compiled: {}", cli.circuit.display());
+    tracing::info!(
+        "compiled: {} (over {})",
+        cli.circuit.display(),
+        F::CIRCOM_PRIME
+    );
     tracing::info!(
         "  {} instructions, {} inputs, {} witness values",
         stats.instructions,
@@ -149,7 +180,7 @@ fn main() -> eyre::Result<()> {
     );
 
     program.write(&mut BufWriter::new(
-        File::create(&out).map_err(|e| eyre::eyre!("creating {}: {e}", out.display()))?,
+        File::create(out).map_err(|e| eyre::eyre!("creating {}: {e}", out.display()))?,
     ))?;
     tracing::info!("wrote:    {}", out.display());
 

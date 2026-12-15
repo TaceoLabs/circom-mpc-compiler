@@ -1,8 +1,7 @@
-//! Real three-party rep3 execution over `mpc_net`/`mpc_core`. `Share = Rep3PrimeFieldShare<Fr>`;
-//! `Local = Fr` - the `a` component of a replicated share is already a valid additive-3 sharing on
+//! Real three-party rep3 execution over `mpc_net`/`mpc_core`. `Share = Rep3PrimeFieldShare<F>`;
+//! `Local = F` - the `a` component of a replicated share is already a valid additive-3 sharing on
 //! its own, so there's nothing to wrap.
 
-use ark_bn254::Fr;
 use circom_mpc_program::Program;
 use mpc_core::{
     MpcState,
@@ -13,42 +12,55 @@ use mpc_core::{
 use mpc_net::Network;
 
 use super::{IsZeroRevealTrace, VmDriver};
-use crate::gadgets;
+use crate::{VmField, gadgets};
 
 /// One freshly prepared rep3 VM execution. The network connection and [`Rep3State`] are borrowed so
 /// callers can reuse those long-lived resources, but this driver and its Poseidon2 mask pool are
 /// deliberately one-shot: construct a new [`Self::new`] for every [`crate::Vm::rep3`]. Consuming
 /// `Vm::run` enforces that at the type level - there is no reuse to reject at runtime.
-pub struct Rep3Driver<'a, N: Network> {
+pub struct Rep3Driver<'a, F: VmField, N: Network> {
     /// The network connection to the other two parties.
     pub net: &'a N,
     /// This party's rep3 protocol state.
     pub state: &'a mut Rep3State,
-    poseidon2: gadgets::poseidon2::Rep3Poseidon2Preprocessing,
+    /// The Poseidon2 mask budget until [`VmDriver::prepare`] generates the pool.
+    pending_masks: Option<usize>,
+    poseidon2: gadgets::poseidon2::Rep3Poseidon2Preprocessing<F>,
 }
 
-impl<'a, N: Network> Rep3Driver<'a, N> {
-    /// Derives `program`'s checked mask budget from executable shared-Poseidon2 instructions, and
-    /// prepares the complete fresh pool in three rounds (or zero rounds when the budget is zero).
-    /// The derived budget is runtime state and is not part of program serialization.
+impl<'a, N: Network, F: VmField> Rep3Driver<'a, F, N> {
+    /// Derives `program`'s checked mask budget from executable shared-Poseidon2 instructions. Sends
+    /// nothing: [`VmDriver::prepare`] generates the pool, after [`crate::Vm::check_consistency`]
+    /// if the caller runs it, so parties holding different programs (or the same circuit over
+    /// different fields) abort there instead of desynchronizing in preprocessing. The derived
+    /// budget is runtime state and is not part of program serialization.
     ///
     /// # Errors
     ///
-    /// Returns an error if the mask budget can't be derived, or preparing the Poseidon2 mask pool
-    /// fails.
-    pub fn new(net: &'a N, state: &'a mut Rep3State, program: &Program) -> eyre::Result<Self> {
-        let mask_budget = gadgets::poseidon2::mask_budget(program)?;
-        let poseidon2 = gadgets::poseidon2::preprocess_rep3(mask_budget, net, state)?;
+    /// Returns an error if the mask budget can't be derived.
+    pub fn new(net: &'a N, state: &'a mut Rep3State, program: &Program<F>) -> eyre::Result<Self> {
         Ok(Self {
             net,
             state,
-            poseidon2,
+            pending_masks: Some(gadgets::poseidon2::mask_budget(program)?),
+            poseidon2: gadgets::poseidon2::Rep3Poseidon2Preprocessing::empty(),
         })
     }
 }
 
-impl<N: Network> VmDriver for Rep3Driver<'_, N> {
-    type Share = Rep3PrimeFieldShare<Fr>;
+impl<N: Network, F: VmField> VmDriver for Rep3Driver<'_, F, N> {
+    type Field = F;
+    type Share = Rep3PrimeFieldShare<F>;
+
+    /// Prepares the complete fresh Poseidon2 mask pool in three rounds (or zero rounds when the
+    /// budget is zero). Does nothing when called again after it succeeded.
+    fn prepare(&mut self) -> eyre::Result<()> {
+        if let Some(masks) = self.pending_masks {
+            self.poseidon2 = gadgets::poseidon2::preprocess_rep3(masks, self.net, self.state)?;
+            self.pending_masks = None;
+        }
+        Ok(())
+    }
 
     fn finish(&mut self) -> eyre::Result<()> {
         self.poseidon2.ensure_consumed()
@@ -74,11 +86,11 @@ impl<N: Network> VmDriver for Rep3Driver<'_, N> {
         Ok(())
     }
 
-    fn promote(&mut self, value: Fr) -> Self::Share {
+    fn promote(&mut self, value: F) -> Self::Share {
         Rep3PrimeFieldShare::promote_from_trivial(&value, self.state.id())
     }
 
-    fn open(&mut self, shares: &[Self::Share]) -> eyre::Result<Vec<Fr>> {
+    fn open(&mut self, shares: &[Self::Share]) -> eyre::Result<Vec<F>> {
         rep3::arithmetic::open_vec(shares, self.net)
     }
 
@@ -90,19 +102,19 @@ impl<N: Network> VmDriver for Rep3Driver<'_, N> {
         rep3::arithmetic::sub(*a, *b)
     }
 
-    fn add_sp(&mut self, a: &Self::Share, b: Fr) -> Self::Share {
+    fn add_sp(&mut self, a: &Self::Share, b: F) -> Self::Share {
         rep3::arithmetic::add_public(*a, b, self.state.id())
     }
 
-    fn sub_sp(&mut self, a: &Self::Share, b: Fr) -> Self::Share {
+    fn sub_sp(&mut self, a: &Self::Share, b: F) -> Self::Share {
         rep3::arithmetic::sub_shared_by_public(*a, b, self.state.id())
     }
 
-    fn sub_ps(&mut self, a: Fr, b: &Self::Share) -> Self::Share {
+    fn sub_ps(&mut self, a: F, b: &Self::Share) -> Self::Share {
         rep3::arithmetic::sub_public_by_shared(a, *b, self.state.id())
     }
 
-    fn mul_sp(&mut self, a: &Self::Share, b: Fr) -> Self::Share {
+    fn mul_sp(&mut self, a: &Self::Share, b: F) -> Self::Share {
         rep3::arithmetic::mul_public(*a, b)
     }
 
@@ -144,7 +156,7 @@ impl<N: Network> VmDriver for Rep3Driver<'_, N> {
     fn is_zero_reveal_traces(
         &mut self,
         inputs: &[Self::Share],
-    ) -> eyre::Result<Vec<IsZeroRevealTrace<Self::Share>>> {
+    ) -> eyre::Result<Vec<IsZeroRevealTrace<Self::Field, Self::Share>>> {
         gadgets::iszero::rep3_masked_reveal_trace(inputs, self.net, self.state)
     }
 

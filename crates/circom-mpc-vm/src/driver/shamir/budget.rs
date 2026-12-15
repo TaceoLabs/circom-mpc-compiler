@@ -6,7 +6,10 @@ use std::num::NonZeroUsize;
 
 use circom_mpc_program::{BatchKind, GadgetBatch, GadgetKind, Instruction, Program};
 
-use crate::gadgets::{aliascheck, num2bits, poseidon2};
+use crate::{
+    VmField,
+    gadgets::{aliascheck, num2bits, poseidon2},
+};
 
 /// What a program draws, in the units of the pools it draws from.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -62,10 +65,10 @@ impl PerSite {
     }
 
     /// The draw of one site of `kind`, when `kind` is serviced by the driver.
-    pub(super) fn of(kind: BatchKind) -> Self {
+    pub(super) fn of<F: VmField>(kind: BatchKind) -> Self {
         match kind {
             BatchKind::Gadget(GadgetKind::Num2Bits { n }) => {
-                let bits = num2bits::decomposed_width(n);
+                let bits = num2bits::decomposed_width::<F>(n);
                 Self {
                     edabits: usize::from(bits > 0),
                     dabits: bits,
@@ -106,7 +109,7 @@ impl ShamirBudget {
     ///
     /// Returns an error if an instruction references a missing batch or round, or a count
     /// overflows.
-    pub(super) fn of(program: &Program) -> eyre::Result<Self> {
+    pub(super) fn of<F: VmField>(program: &Program<F>) -> eyre::Result<Self> {
         let mut budget = Self {
             poseidon2_masks: poseidon2::mask_budget(program)?,
             ..Self::default()
@@ -124,7 +127,7 @@ impl ShamirBudget {
                     let batch = program.gadget_batches().get(batch.index()).ok_or_else(|| {
                         eyre::eyre!("instruction {index} references missing gadget batch {batch}")
                     })?;
-                    budget.add_batch(batch)?;
+                    budget.add_batch::<F>(batch)?;
                 }
             }
         }
@@ -133,10 +136,10 @@ impl ShamirBudget {
 
     /// Adds `batch`, if the VM runs it through the driver: a batch of public inputs only takes
     /// the plain path, and draws nothing.
-    fn add_batch(&mut self, batch: &GadgetBatch) -> eyre::Result<()> {
+    fn add_batch<F: VmField>(&mut self, batch: &GadgetBatch) -> eyre::Result<()> {
         // `IsZeroReveal` is only ever built from shared inputs.
         if batch.has_shared_input() || batch.kind == BatchKind::IsZeroReveal {
-            self.add(PerSite::of(batch.kind), batch.sites)?;
+            self.add(PerSite::of::<F>(batch.kind), batch.sites)?;
         }
         Ok(())
     }

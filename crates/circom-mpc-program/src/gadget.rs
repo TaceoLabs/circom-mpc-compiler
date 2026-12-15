@@ -74,7 +74,8 @@ pub enum GadgetKind {
     },
     /// `1` iff the input is zero, plus the field-inversion helper trace.
     IsZero,
-    /// Proves a 254-bit decomposition is a canonical (non-aliased) representative.
+    /// circomlib's `AliasCheck`: over BN254, proves a 254-bit decomposition is the canonical
+    /// (non-aliased) representative.
     AliasCheck,
     /// Declassifies `n` values: opens them to every MPC party in the clear if they were `Shared`,
     /// or is the identity if they were already `Public`. A genuine MPC event, not deterministic
@@ -96,8 +97,11 @@ impl GadgetKind {
     #[must_use]
     pub fn expected_results(self) -> usize {
         match self {
-            // Mirrors the template structure of `circuits/node_modules/@taceo/circom-lib/circuits/poseidon2.circom`:
-            //   Poseidon2(t) = [out[t]][in[t]][state[(9+pr)][t]]
+            // Mirrors the template structure of `circuits/node_modules/@taceo/circom-lib/circuits/poseidon2.circom`,
+            // the same for `Poseidon2(t)` and `Poseidon2Bls12381(t)`:
+            //   Poseidon2(t) = [out[t]][in[t]] + Poseidon2Permutation(t)
+            //   Poseidon2Permutation(t) = [out[t]][in[t]][rcFull1[4][t]][rcPartial[pr]]
+            //                  [rcFull2[4][t]][diag[t]][state[(9+pr)][t]]
             //                  + ExternalMatMulT(t) + 8 x FullRound(t) + pr x PartialRound(t)
             // and result slots are every signal except the site's own `t` inputs. Kept here rather
             // than in `circom-mpc-vm::gadgets` so both crates that need it (this one, for the wire
@@ -105,8 +109,7 @@ impl GadgetKind {
             // depend on it instead of on each other.
             GadgetKind::Poseidon2 { t } => {
                 let t = t.get();
-                // `amount_partial_rounds` in poseidon2_constants.circom.
-                let pr = if t <= 4 { 56 } else { 57 };
+                let pr = crate::poseidon2_partial_rounds(t);
                 // Acc(n) = [out][in[n]][sums[n]]
                 let acc = |n: usize| 2 * n + 1;
                 // ExternalMatMul2/3/4 - the fixed-width leaves.
@@ -125,20 +128,24 @@ impl GadgetKind {
                         2 * t + m * 18 + 4 * acc(m)
                     }
                 };
-                // InternalMatMulT(t) = [out[t]][in[t]] + a nested InternalMatMul2/3 for those
-                // widths, else the own `acc` intermediate plus an Acc(t) subtree.
+                // InternalMatMulT(t) = [out[t]][in[t]][diag[t]] + a nested InternalMatMul2/3 for
+                // those widths, else the own `acc` intermediate plus an Acc(t) subtree.
                 let immt = |t: usize| match t {
-                    2 => 2 * t + 5,
-                    3 => 2 * t + 7,
-                    _ => (2 * t + 1) + acc(t),
+                    2 => 3 * t + 5,
+                    3 => 3 * t + 7,
+                    _ => (3 * t + 1) + acc(t),
                 };
                 // FullRound  = [out][in][RC][linear_layer][sbox] (5t) + ExternalMatMulT + Sbox(t),
                 //              where Sbox(t) = [out[t]][in[t]] + t x Sbox_e(4) = 6t.
                 let full = 5 * t + emmt(t) + 6 * t;
-                // PartialRound = [out[t]][in[t]][RC][linear_layer][sbox] (2t+3)
+                // PartialRound = [out[t]][in[t]][RC][diag[t]][linear_layer][sbox] (3t+3)
                 //                + Sbox_e(4) + InternalMatMulT.
-                let partial = (2 * t + 3) + 4 + immt(t);
-                let total = 2 * t + (9 + pr) * t + emmt(t) + 8 * full + pr * partial;
+                let partial = (3 * t + 3) + 4 + immt(t);
+                // Poseidon2Permutation's own inputs: in, the round constants and diag.
+                let permutation_inputs = t + 8 * t + pr + t;
+                let permutation =
+                    t + permutation_inputs + (9 + pr) * t + emmt(t) + 8 * full + pr * partial;
+                let total = 2 * t + permutation;
                 total - t
             }
             // n output bits/values, no intermediates - both Num2Bits(n) and a `TACEO_REVEAL(n)`

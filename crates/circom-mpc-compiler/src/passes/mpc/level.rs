@@ -25,12 +25,14 @@
 //! but would split expensive shared gadget batches more aggressively. Public sites do not pay this
 //! cost because their results stay at the same level.
 
+use ark_ff::PrimeField;
+
 use super::domain::Domain;
 use crate::ir::{Graph, Op};
 
 /// Shared forward pass for [`network_levels`] and [`full_levels`]. With `Some(domains)` a public
 /// gadget result stays at its producer's level; with `None` every gadget result advances one level.
-fn levels_with(graph: &Graph, domains: Option<&[Domain]>) -> Vec<usize> {
+fn levels_with<F: PrimeField>(graph: &Graph<F>, domains: Option<&[Domain]>) -> Vec<usize> {
     let nodes = graph.nodes();
     let mut level = vec![0usize; nodes.len()];
     for (i, node) in nodes.iter().enumerate() {
@@ -89,7 +91,7 @@ fn levels_with(graph: &Graph, domains: Option<&[Domain]>) -> Vec<usize> {
 /// smaller indices, so one forward pass suffices. Every rule is `max(inputs)` or `max(inputs) + 1`,
 /// so the result is non-decreasing along every edge. `round_schedule` preserves source order within
 /// a level, keeping same-level public gadget dependencies topological.
-pub(crate) fn network_levels(graph: &Graph, domains: &[Domain]) -> Vec<usize> {
+pub(crate) fn network_levels<F: PrimeField>(graph: &Graph<F>, domains: &[Domain]) -> Vec<usize> {
     debug_assert_eq!(
         graph.nodes().len(),
         domains.len(),
@@ -100,7 +102,7 @@ pub(crate) fn network_levels(graph: &Graph, domains: &[Domain]) -> Vec<usize> {
 
 /// Like [`network_levels`], but every `GadgetResult` advances the level, public or not. Used by
 /// [`super::wide_schedule`] to tell the depth of public chains apart.
-pub(crate) fn full_levels(graph: &Graph) -> Vec<usize> {
+pub(crate) fn full_levels<F: PrimeField>(graph: &Graph<F>) -> Vec<usize> {
     levels_with(graph, None)
 }
 
@@ -112,7 +114,7 @@ pub(crate) fn full_levels(graph: &Graph) -> Vec<usize> {
 /// `(kind, stage, domain)` is a sound batch key: everything in one batch can be serviced together.
 ///
 /// Panics if a site has no `Op::Gadget` node - the frontend emits exactly one per site.
-pub(crate) fn site_stages(graph: &Graph, domains: &[Domain]) -> Vec<usize> {
+pub(crate) fn site_stages<F: PrimeField>(graph: &Graph<F>, domains: &[Domain]) -> Vec<usize> {
     let level = network_levels(graph, domains);
     let mut stages = vec![None; graph.gadget_sites().len()];
     for (i, node) in graph.nodes().iter().enumerate() {
@@ -143,7 +145,7 @@ mod tests {
         }
     }
 
-    fn graph_of(nodes: Vec<Node>, output: ValueId, sites: Vec<GadgetSite>) -> Graph {
+    fn graph_of(nodes: Vec<Node<Fr>>, output: ValueId, sites: Vec<GadgetSite>) -> Graph<Fr> {
         Graph::from_parts(GraphParts {
             nodes,
             outputs: vec![(SignalIdx::new(0), output)],
