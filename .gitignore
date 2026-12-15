@@ -25,6 +25,7 @@ target/
 /kats/proving/*.zkey
 /kats/proving/*.r1cs
 /kats/proving/*-r1cs-info.txt
+/kats/proving/bls12_381/
 
 # circom dependencies (@taceo/circom-lib, circomlib), pulled via `pnpm -C circuits install`
 /circuits/node_modules

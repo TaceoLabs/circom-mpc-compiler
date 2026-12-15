@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 ark-bls12-381 = "0.6"
 ark-bn254 = "0.6"
+ark-ec = "0.6"
 ark-ff = "0.6"
 ark-serialize = { version = "0.6", features = ["derive", "std"] }
 circom-compiler = { package = "compiler", git = "https://github.com/iden3/circom", rev = "ad44e915a12bb047b05745c2884aad9cc8326bc6", version = "2.2.3" }

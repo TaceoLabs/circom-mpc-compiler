@@ -38,8 +38,9 @@ serde_json.workspace = true
 
 [dev-dependencies]
 ark-bls12-381.workspace = true
+ark-ec.workspace = true
 circom-mpc-compiler = { package = "taceo-circom-mpc-compiler", path = "../circom-mpc-compiler", version = "0.1" }
-circom-types.workspace = true
+circom-types = { workspace = true, features = ["bls12-381"] }
 co-circom-types.workspace = true
 co-groth16 = { workspace = true, features = ["verifier"] }
 

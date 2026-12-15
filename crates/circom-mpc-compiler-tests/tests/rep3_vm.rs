@@ -25,11 +25,11 @@ fn config() -> CompilerConfig {
 /// Stitches one party's opened `public_inputs` prefix (identical across parties) back together
 /// with the three parties' secret-shared remainders - the full flat witness, in original witness
 /// order, for comparison against a plain-driver oracle.
-fn combine_witness(
-    w0: circom_mpc_vm::Witness<Fr, Rep3PrimeFieldShare<Fr>>,
-    w1: circom_mpc_vm::Witness<Fr, Rep3PrimeFieldShare<Fr>>,
-    w2: circom_mpc_vm::Witness<Fr, Rep3PrimeFieldShare<Fr>>,
-) -> Vec<Fr> {
+fn combine_witness<F: circom_mpc_vm::VmField>(
+    w0: circom_mpc_vm::Witness<F, Rep3PrimeFieldShare<F>>,
+    w1: circom_mpc_vm::Witness<F, Rep3PrimeFieldShare<F>>,
+    w2: circom_mpc_vm::Witness<F, Rep3PrimeFieldShare<F>>,
+) -> Vec<F> {
     let mut full = w0.public_inputs;
     full.extend(combine_field_elements(
         &w0.witness,
@@ -39,275 +39,356 @@ fn combine_witness(
     full
 }
 
-/// Staged batching under a real network - the test that proves batch interleaving works.
-/// `PlainDriver` cannot detect a mis-ordered batch (its `reshare` is the identity and slots start
-/// zeroed); against three real parties the same bug deadlocks or diverges.
-#[test]
-fn staged_gadget_matches_the_plain_driver_under_rep3() {
-    let program =
-        circom_mpc_compiler::compile::<Fr>(circuit_path("gadget_staged_test"), &config()).unwrap();
-    assert_eq!(
-        program.statistics().gadget_batches,
-        2,
-        "the fixture must actually be staged for this test to mean anything"
-    );
-
-    for values in [
-        [Fr::from(0u64), Fr::from(7u64)],
-        [Fr::from(3u64), Fr::from(5u64)],
-        [Fr::from(11u64), Fr::from(0u64)],
-    ] {
+common::both_fields! {
+    /// `(p - 1) * 3 = -3 (mod p)`: a product that wraps around the field's modulus, so a driver
+    /// reducing modulo the wrong prime, or not at all, gets a different value.
+    #[test]
+    fn products_reduce_modulo_the_field() {
+        let program =
+            circom_mpc_compiler::compile::<Fr>(circuit_path("multiplier2"), &config()).unwrap();
+        let values = [-Fr::from(1u64), Fr::from(3u64)];
         let plain = {
             let inputs = program.classify_inputs(&values, |v| v);
             Vm::plain(&program).run(&inputs).unwrap().into_full()
         };
-        assert_eq!(run_witness(&program, &values), plain, "inputs {values:?}");
+        assert_eq!(plain[1], -Fr::from(3u64));
+        assert_eq!(run_witness(&program, &values), plain);
     }
-}
 
-#[test]
-fn fused_iszero_reveal_matches_plain_for_zero_and_nonzero() {
-    let program =
-        circom_mpc_compiler::compile::<Fr>(circuit_path("gadget_iszero_reveal_test"), &config())
-            .unwrap();
-    assert_eq!(program.statistics().gadget_batches, 1);
-    assert_eq!(program.statistics().fused_is_zero_reveal_batches, 1);
-    assert_eq!(program.statistics().gadget_sites, 2);
-
-    let values = [Fr::from(0u64), Fr::from(7u64)];
-    let plain = {
-        let inputs = program.classify_inputs(&values, |v| v);
-        Vm::plain(&program).run(&inputs).unwrap().into_full()
-    };
-    assert_eq!(run_witness(&program, &values), plain, "inputs {values:?}");
-}
-
-#[test]
-fn fused_isequal_reveal_matches_plain_for_shared_and_mixed_operands() {
-    let program =
-        circom_mpc_compiler::compile::<Fr>(circuit_path("gadget_isequal_reveal_test"), &config())
-            .unwrap();
-    assert_eq!(program.statistics().gadget_batches, 1);
-    assert_eq!(program.statistics().fused_is_zero_reveal_batches, 1);
-    assert_eq!(program.statistics().gadget_sites, 3);
-
-    for (values, expected) in [
-        (
-            [Fr::from(5u64), Fr::from(5u64), Fr::from(5u64)],
-            [1u64, 1, 1],
-        ),
-        // Circom orders public inputs first: [clear, secret[0], secret[1]].
-        (
-            [Fr::from(4u64), Fr::from(10u64), Fr::from(4u64)],
-            [0u64, 0, 1],
-        ),
-        (
-            [Fr::from(4u64), Fr::from(4u64), Fr::from(10u64)],
-            [0u64, 1, 0],
-        ),
-    ] {
-        let plain = {
-            let inputs = program.classify_inputs(&values, |v| v);
-            Vm::plain(&program).run(&inputs).unwrap().into_full()
-        };
+    /// Staged batching under a real network - the test that proves batch interleaving works.
+    /// `PlainDriver` cannot detect a mis-ordered batch (its `reshare` is the identity and slots
+    /// start zeroed); against three real parties the same bug deadlocks or diverges.
+    #[test]
+    fn staged_gadget_matches_the_plain_driver_under_rep3() {
+        let program =
+            circom_mpc_compiler::compile::<Fr>(circuit_path("gadget_staged_test"), &config())
+                .unwrap();
         assert_eq!(
-            &plain[1..4],
-            &expected.map(Fr::from),
-            "main equality outputs for {values:?}"
+            program.statistics().gadget_batches,
+            2,
+            "the fixture must actually be staged for this test to mean anything"
         );
+
+        for values in [
+            [Fr::from(0u64), Fr::from(7u64)],
+            [Fr::from(3u64), Fr::from(5u64)],
+            [Fr::from(11u64), Fr::from(0u64)],
+        ] {
+            let plain = {
+                let inputs = program.classify_inputs(&values, |v| v);
+                Vm::plain(&program).run(&inputs).unwrap().into_full()
+            };
+            assert_eq!(run_witness(&program, &values), plain, "inputs {values:?}");
+        }
+    }
+
+    #[test]
+    fn fused_iszero_reveal_matches_plain_for_zero_and_nonzero() {
+        let program = circom_mpc_compiler::compile::<Fr>(
+            circuit_path("gadget_iszero_reveal_test"),
+            &config(),
+        )
+        .unwrap();
+        assert_eq!(program.statistics().gadget_batches, 1);
+        assert_eq!(program.statistics().fused_is_zero_reveal_batches, 1);
+        assert_eq!(program.statistics().gadget_sites, 2);
+
+        let values = [Fr::from(0u64), Fr::from(7u64)];
+        let plain = {
+            let inputs = program.classify_inputs(&values, |v| v);
+            Vm::plain(&program).run(&inputs).unwrap().into_full()
+        };
         assert_eq!(run_witness(&program, &values), plain, "inputs {values:?}");
     }
-}
 
-/// The fused reveal itself costs one round; `Vm::run`'s own closing open of the public-witness
-/// prefix (here, the constant plus main's two revealed outputs) costs a second.
-#[test]
-fn fused_iszero_reveal_costs_two_online_rounds() {
-    use circom_mpc_compiler_tests::fixtures::rep3::run_witness_counted;
+    #[test]
+    fn fused_isequal_reveal_matches_plain_for_shared_and_mixed_operands() {
+        let program = circom_mpc_compiler::compile::<Fr>(
+            circuit_path("gadget_isequal_reveal_test"),
+            &config(),
+        )
+        .unwrap();
+        assert_eq!(program.statistics().gadget_batches, 1);
+        assert_eq!(program.statistics().fused_is_zero_reveal_batches, 1);
+        assert_eq!(program.statistics().gadget_sites, 3);
 
-    let program =
-        circom_mpc_compiler::compile::<Fr>(circuit_path("gadget_iszero_reveal_test"), &config())
-            .unwrap();
-    let (_, _, online) = run_witness_counted(&program, &[Fr::from(0u64), Fr::from(7u64)]);
-    assert_eq!(online, [2, 2, 2]);
-}
-
-/// As above: one round for the three fused sites, one for `Vm::run`'s closing open.
-#[test]
-fn three_fused_isequal_reveal_sites_cost_two_online_rounds() {
-    use circom_mpc_compiler_tests::fixtures::rep3::run_witness_counted;
-
-    let program =
-        circom_mpc_compiler::compile::<Fr>(circuit_path("gadget_isequal_reveal_test"), &config())
-            .unwrap();
-    let values = [Fr::from(4u64), Fr::from(10u64), Fr::from(4u64)];
-    let (_, _, online) = run_witness_counted(&program, &values);
-    assert_eq!(online, [2, 2, 2]);
-}
-
-#[test]
-fn wide_round_vector_products_match_the_plain_driver() {
-    let program = circom_mpc_compiler::compile::<Fr>(circuit_path("wide_sum"), &config()).unwrap();
-    assert_eq!(program.statistics().multiplication_rounds, 1);
-    assert_eq!(program.statistics().multiplication_elements, 4);
-    let values: Vec<Fr> = (1..=8).map(Fr::from).collect();
-    let plain = {
-        let inputs = program.classify_inputs(&values, |v| v);
-        Vm::plain(&program).run(&inputs).unwrap().into_full()
-    };
-    assert_eq!(run_witness(&program, &values), plain);
-}
-
-#[test]
-fn all_public_gadget_uses_the_plain_path_under_rep3() {
-    use circom_mpc_compiler::OptLevel;
-
-    let mut cfg = config();
-    cfg.opt_level = OptLevel::O2;
-    let program =
-        circom_mpc_compiler::compile::<Fr>(circuit_path("gadget_public_test"), &cfg).unwrap();
-    let values = [Fr::from(0u64), Fr::from(9u64)];
-    let plain = {
-        let inputs = program.classify_inputs(&values, |v| v);
-        Vm::plain(&program).run(&inputs).unwrap().into_full()
-    };
-    assert_eq!(run_witness(&program, &values), plain);
-}
-
-/// `Vm::rep3` preparation must be communication-free, and a successful run costs exactly the
-/// expected two rounds (one shared multiplication, one closing witness-split open). Reusing a `Vm`
-/// is no longer something to test here at all: `run(self)` consumes it, so a second call is a
-/// compile error, not a runtime "spent" rejection.
-#[test]
-fn preparation_is_free_and_run_costs_the_expected_rounds() {
-    use circom_mpc_vm::counting_net::CountingNet;
-
-    let program = circom_mpc_compiler::compile::<Fr>(circuit_path("wide_sum"), &config()).unwrap();
-    assert_eq!(program.statistics().gadget_batches, 0);
-    let values: Vec<Fr> = (1..=8).map(Fr::from).collect();
-    let shares = share_inputs(&program, &values);
-    let networks: Vec<_> = LocalNetwork::new(3)
-        .into_iter()
-        .map(CountingNet::new)
-        .collect();
-
-    struct PartyRun {
-        witness: circom_mpc_vm::Witness<Fr, Rep3PrimeFieldShare<Fr>>,
-        preparation_rounds: usize,
-        online_rounds: usize,
+        for (values, expected) in [
+            (
+                [Fr::from(5u64), Fr::from(5u64), Fr::from(5u64)],
+                [1u64, 1, 1],
+            ),
+            // Circom orders public inputs first: [clear, secret[0], secret[1]].
+            (
+                [Fr::from(4u64), Fr::from(10u64), Fr::from(4u64)],
+                [0u64, 0, 1],
+            ),
+            (
+                [Fr::from(4u64), Fr::from(4u64), Fr::from(10u64)],
+                [0u64, 1, 0],
+            ),
+        ] {
+            let plain = {
+                let inputs = program.classify_inputs(&values, |v| v);
+                Vm::plain(&program).run(&inputs).unwrap().into_full()
+            };
+            assert_eq!(
+                &plain[1..4],
+                &expected.map(Fr::from),
+                "main equality outputs for {values:?}"
+            );
+            assert_eq!(run_witness(&program, &values), plain, "inputs {values:?}");
+        }
     }
 
-    let runs: Vec<PartyRun> = std::thread::scope(|scope| {
-        networks
+    /// The fused reveal itself costs one round; `Vm::run`'s own closing open of the public-witness
+    /// prefix (here, the constant plus main's two revealed outputs) costs a second.
+    #[test]
+    fn fused_iszero_reveal_costs_two_online_rounds() {
+        use circom_mpc_compiler_tests::fixtures::rep3::run_witness_counted;
+
+        let program = circom_mpc_compiler::compile::<Fr>(
+            circuit_path("gadget_iszero_reveal_test"),
+            &config(),
+        )
+        .unwrap();
+        let (_, _, online) = run_witness_counted(&program, &[Fr::from(0u64), Fr::from(7u64)]);
+        assert_eq!(online, [2, 2, 2]);
+    }
+
+    /// As above: one round for the three fused sites, one for `Vm::run`'s closing open.
+    #[test]
+    fn three_fused_isequal_reveal_sites_cost_two_online_rounds() {
+        use circom_mpc_compiler_tests::fixtures::rep3::run_witness_counted;
+
+        let program = circom_mpc_compiler::compile::<Fr>(
+            circuit_path("gadget_isequal_reveal_test"),
+            &config(),
+        )
+        .unwrap();
+        let values = [Fr::from(4u64), Fr::from(10u64), Fr::from(4u64)];
+        let (_, _, online) = run_witness_counted(&program, &values);
+        assert_eq!(online, [2, 2, 2]);
+    }
+
+    #[test]
+    fn wide_round_vector_products_match_the_plain_driver() {
+        let program =
+            circom_mpc_compiler::compile::<Fr>(circuit_path("wide_sum"), &config()).unwrap();
+        assert_eq!(program.statistics().multiplication_rounds, 1);
+        assert_eq!(program.statistics().multiplication_elements, 4);
+        let values: Vec<Fr> = (1..=8).map(Fr::from).collect();
+        let plain = {
+            let inputs = program.classify_inputs(&values, |v| v);
+            Vm::plain(&program).run(&inputs).unwrap().into_full()
+        };
+        assert_eq!(run_witness(&program, &values), plain);
+    }
+
+    #[test]
+    fn all_public_gadget_uses_the_plain_path_under_rep3() {
+        use circom_mpc_compiler::OptLevel;
+
+        let mut cfg = config();
+        cfg.opt_level = OptLevel::O2;
+        let program =
+            circom_mpc_compiler::compile::<Fr>(circuit_path("gadget_public_test"), &cfg).unwrap();
+        let values = [Fr::from(0u64), Fr::from(9u64)];
+        let plain = {
+            let inputs = program.classify_inputs(&values, |v| v);
+            Vm::plain(&program).run(&inputs).unwrap().into_full()
+        };
+        assert_eq!(run_witness(&program, &values), plain);
+    }
+
+    /// `Vm::rep3` preparation must be communication-free, and a successful run costs exactly the
+    /// expected two rounds (one shared multiplication, one closing witness-split open). Reusing a
+    /// `Vm` is no longer something to test here at all: `run(self)` consumes it, so a second call
+    /// is a compile error, not a runtime "spent" rejection.
+    #[test]
+    fn preparation_is_free_and_run_costs_the_expected_rounds() {
+        use circom_mpc_vm::counting_net::CountingNet;
+
+        let program =
+            circom_mpc_compiler::compile::<Fr>(circuit_path("wide_sum"), &config()).unwrap();
+        assert_eq!(program.statistics().gadget_batches, 0);
+        let values: Vec<Fr> = (1..=8).map(Fr::from).collect();
+        let shares = share_inputs(&program, &values);
+        let networks: Vec<_> = LocalNetwork::new(3)
             .into_iter()
-            .enumerate()
-            .map(|(party, net)| {
-                let program = &program;
-                let shares = &shares;
-                let values = &values;
-                scope.spawn(move || {
-                    let mut state = Rep3State::new(&net, A2BType::default()).unwrap();
-                    net.reset();
-                    let mut next = 0;
-                    let inputs = program.classify_inputs(values, |_| {
-                        let share = shares[next][party];
-                        next += 1;
-                        share
-                    });
+            .map(CountingNet::new)
+            .collect();
 
-                    let vm = Vm::rep3(program, &net, &mut state).unwrap();
-                    let preparation_rounds = net.rounds();
-                    let before_run = net.rounds();
-                    let witness = vm.run(&inputs).unwrap();
-                    let online_rounds = net.rounds() - before_run;
+        struct PartyRun {
+            witness: circom_mpc_vm::Witness<Fr, Rep3PrimeFieldShare<Fr>>,
+            preparation_rounds: usize,
+            online_rounds: usize,
+        }
 
-                    PartyRun {
-                        witness,
-                        preparation_rounds,
-                        online_rounds,
-                    }
+        let runs: Vec<PartyRun> = std::thread::scope(|scope| {
+            networks
+                .into_iter()
+                .enumerate()
+                .map(|(party, net)| {
+                    let program = &program;
+                    let shares = &shares;
+                    let values = &values;
+                    scope.spawn(move || {
+                        let mut state = Rep3State::new(&net, A2BType::default()).unwrap();
+                        net.reset();
+                        let mut next = 0;
+                        let inputs = program.classify_inputs(values, |_| {
+                            let share = shares[next][party];
+                            next += 1;
+                            share
+                        });
+
+                        let vm = Vm::rep3(program, &net, &mut state).unwrap();
+                        let preparation_rounds = net.rounds();
+                        let before_run = net.rounds();
+                        let witness = vm.run(&inputs).unwrap();
+                        let online_rounds = net.rounds() - before_run;
+
+                        PartyRun {
+                            witness,
+                            preparation_rounds,
+                            online_rounds,
+                        }
+                    })
                 })
-            })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect()
+        });
+
+        for run in &runs {
+            assert_eq!(run.preparation_rounds, 0);
+            assert_eq!(run.online_rounds, 2);
+        }
+
+        let [w0, w1, w2] = runs
+            .into_iter()
+            .map(|run| run.witness)
             .collect::<Vec<_>>()
-            .into_iter()
-            .map(|handle| handle.join().unwrap())
-            .collect()
-    });
-
-    for run in &runs {
-        assert_eq!(run.preparation_rounds, 0);
-        assert_eq!(run.online_rounds, 2);
+            .try_into()
+            .unwrap_or_else(|_| unreachable!("exactly three parties"));
+        let got = combine_witness(w0, w1, w2);
+        let expected_inputs = program.classify_inputs(&values, |value| value);
+        let expected = Vm::plain(&program)
+            .run(&expected_inputs)
+            .unwrap()
+            .into_full();
+        assert_eq!(got, expected);
     }
 
-    let [w0, w1, w2] = runs
-        .into_iter()
-        .map(|run| run.witness)
-        .collect::<Vec<_>>()
-        .try_into()
-        .unwrap_or_else(|_| unreachable!("exactly three parties"));
-    let got = combine_witness(w0, w1, w2);
-    let expected_inputs = program.classify_inputs(&values, |value| value);
-    let expected = Vm::plain(&program)
-        .run(&expected_inputs)
-        .unwrap()
-        .into_full();
-    assert_eq!(got, expected);
-}
+    /// An execution error (here, a wrong input count) must not touch the network at all.
+    #[test]
+    fn execution_error_costs_no_communication() {
+        use circom_mpc_vm::counting_net::CountingNet;
 
-/// An execution error (here, a wrong input count) must not touch the network at all.
-#[test]
-fn execution_error_costs_no_communication() {
-    use circom_mpc_vm::counting_net::CountingNet;
-
-    let program = circom_mpc_compiler::compile::<Fr>(circuit_path("wide_sum"), &config()).unwrap();
-    assert_eq!(program.statistics().gadget_batches, 0);
-    let networks: Vec<_> = LocalNetwork::new(3)
-        .into_iter()
-        .map(CountingNet::new)
-        .collect();
-
-    struct PartyRun {
-        error_rounds: usize,
-        execution_error: String,
-    }
-
-    let runs: Vec<PartyRun> = std::thread::scope(|scope| {
-        networks
+        let program =
+            circom_mpc_compiler::compile::<Fr>(circuit_path("wide_sum"), &config()).unwrap();
+        assert_eq!(program.statistics().gadget_batches, 0);
+        let networks: Vec<_> = LocalNetwork::new(3)
             .into_iter()
-            .map(|net| {
-                let program = &program;
-                scope.spawn(move || {
-                    let mut state = Rep3State::new(&net, A2BType::default()).unwrap();
-                    net.reset();
-                    let vm = Vm::rep3(program, &net, &mut state).unwrap();
+            .map(CountingNet::new)
+            .collect();
 
-                    let before_error = net.rounds();
-                    let no_inputs: Vec<circom_mpc_vm::InputValue<Fr, Rep3PrimeFieldShare<Fr>>> =
-                        Vec::new();
-                    let execution_error = vm.run(&no_inputs).unwrap_err().to_string();
-                    let error_rounds = net.rounds() - before_error;
+        struct PartyRun {
+            error_rounds: usize,
+            execution_error: String,
+        }
 
-                    PartyRun {
-                        error_rounds,
-                        execution_error,
-                    }
+        let runs: Vec<PartyRun> = std::thread::scope(|scope| {
+            networks
+                .into_iter()
+                .map(|net| {
+                    let program = &program;
+                    scope.spawn(move || {
+                        let mut state = Rep3State::new(&net, A2BType::default()).unwrap();
+                        net.reset();
+                        let vm = Vm::rep3(program, &net, &mut state).unwrap();
+
+                        let before_error = net.rounds();
+                        let no_inputs: Vec<circom_mpc_vm::InputValue<Fr, Rep3PrimeFieldShare<Fr>>> =
+                            Vec::new();
+                        let execution_error = vm.run(&no_inputs).unwrap_err().to_string();
+                        let error_rounds = net.rounds() - before_error;
+
+                        PartyRun {
+                            error_rounds,
+                            execution_error,
+                        }
+                    })
                 })
-            })
-            .collect::<Vec<_>>()
-            .into_iter()
-            .map(|handle| handle.join().unwrap())
-            .collect()
-    });
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect()
+        });
 
-    for run in &runs {
-        assert_eq!(run.error_rounds, 0);
-        assert!(
-            run.execution_error.contains("expected 8 inputs, got 0"),
-            "{}",
-            run.execution_error
-        );
+        for run in &runs {
+            assert_eq!(run.error_rounds, 0);
+            assert!(
+                run.execution_error.contains("expected 8 inputs, got 0"),
+                "{}",
+                run.execution_error
+            );
+        }
+    }
+
+    /// A public gadget result feeding one of two same-round secret products used to make
+    /// `wide_schedule` reorder the round's `MulLocal`s without its operand table, so the VM
+    /// rejected the program on every run. It must run, and rep3 must agree with plain and with
+    /// circom.
+    #[test]
+    fn reordered_round_operands_run_under_plain_and_rep3() {
+        for opt_level in [
+            circom_mpc_compiler::OptLevel::O0,
+            circom_mpc_compiler::OptLevel::O1,
+            circom_mpc_compiler::OptLevel::O2,
+        ] {
+            let mut config = config();
+            config.opt_level = opt_level;
+            let program = circom_mpc_compiler::compile::<Fr>(
+                circuit_path("wide_schedule_round_order"),
+                &config,
+            )
+            .unwrap();
+            assert_eq!(program.statistics().multiplication_rounds, 1);
+            assert_eq!(program.statistics().multiplication_elements, 2);
+
+            // [p, a, b, c, d]; o = [(a + (p == 0)) * b, c * d]
+            for (values, expected) in [
+                ([0u64, 3, 5, 7, 11], [20u64, 77]),
+                ([9, 3, 5, 7, 11], [15, 77]),
+                ([0, 0, 2, 0, 4], [2, 0]),
+            ] {
+                let values = values.map(Fr::from);
+                let plain = {
+                    let inputs = program.classify_inputs(&values, |v| v);
+                    Vm::plain(&program)
+                        .run(&inputs)
+                        .unwrap_or_else(|e| panic!("{opt_level:?}: plain run failed: {e:?}"))
+                        .into_full()
+                };
+                assert_eq!(
+                    &plain[1..3],
+                    &expected.map(Fr::from),
+                    "{opt_level:?} {values:?}"
+                );
+                assert_eq!(
+                    run_witness(&program, &values),
+                    plain,
+                    "{opt_level:?} {values:?}"
+                );
+            }
+        }
     }
 }
+
+// The tests below run BN254's `TACEO_PRECOMPUTATION_Poseidon2` and compare against BN254's
+// `Poseidon2`, so they run over BN254 only.
 
 /// The network rounds each phase of one party's [`run_precomputed`] run cost.
 struct PrecomputedParty {
@@ -463,50 +544,4 @@ fn precomputed_poseidon2_promotes_a_public_input_to_a_trivial_share() {
         witness,
         plain_witness("gadget_poseidon2_mixed_domain_test", &values)
     );
-}
-
-/// A public gadget result feeding one of two same-round secret products used to make
-/// `wide_schedule` reorder the round's `MulLocal`s without its operand table, so the VM rejected
-/// the program on every run. It must run, and rep3 must agree with plain and with circom.
-#[test]
-fn reordered_round_operands_run_under_plain_and_rep3() {
-    for opt_level in [
-        circom_mpc_compiler::OptLevel::O0,
-        circom_mpc_compiler::OptLevel::O1,
-        circom_mpc_compiler::OptLevel::O2,
-    ] {
-        let mut config = config();
-        config.opt_level = opt_level;
-        let program =
-            circom_mpc_compiler::compile::<Fr>(circuit_path("wide_schedule_round_order"), &config)
-                .unwrap();
-        assert_eq!(program.statistics().multiplication_rounds, 1);
-        assert_eq!(program.statistics().multiplication_elements, 2);
-
-        // [p, a, b, c, d]; o = [(a + (p == 0)) * b, c * d]
-        for (values, expected) in [
-            ([0u64, 3, 5, 7, 11], [20u64, 77]),
-            ([9, 3, 5, 7, 11], [15, 77]),
-            ([0, 0, 2, 0, 4], [2, 0]),
-        ] {
-            let values = values.map(Fr::from);
-            let plain = {
-                let inputs = program.classify_inputs(&values, |v| v);
-                Vm::plain(&program)
-                    .run(&inputs)
-                    .unwrap_or_else(|e| panic!("{opt_level:?}: plain run failed: {e:?}"))
-                    .into_full()
-            };
-            assert_eq!(
-                &plain[1..3],
-                &expected.map(Fr::from),
-                "{opt_level:?} {values:?}"
-            );
-            assert_eq!(
-                run_witness(&program, &values),
-                plain,
-                "{opt_level:?} {values:?}"
-            );
-        }
-    }
 }

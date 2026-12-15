@@ -1,11 +1,12 @@
-//! Compiling and running circuits over BLS12-381's scalar field: every gadget is substituted, and
-//! every driver agrees with the plain one.
+//! What is specific to BLS12-381: Poseidon2's and the field-generic bit decompositions' traces
+//! checked against circom's own witness, the field check on `@taceo/circom-lib`'s Poseidon2
+//! templates and on serialized programs, and its precomputed Poseidon2 site. Everything
+//! field-agnostic runs over both fields in the other test files (see `common::both_fields!`).
 
 use ark_bls12_381::Fr;
-use ark_ff::{One, Zero};
 use circom_mpc_compiler::CompilerConfig;
 use circom_mpc_compiler_tests::fixtures::{rep3, shamir};
-use circom_mpc_program::{BatchKind, GadgetKind, Poseidon2Width, Program};
+use circom_mpc_program::{GadgetKind, Poseidon2Width, Program};
 use circom_mpc_vm::Vm;
 
 mod common;
@@ -24,8 +25,7 @@ fn witness(program: &Program<Fr>, values: &[Fr]) -> Vec<Fr> {
     Vm::plain(program).run(&inputs).unwrap().into_full()
 }
 
-/// Checks the field-generic driver plumbing once; gadget semantics are covered by the plain VM
-/// tests below and by the drivers' field-generic unit tests.
+/// The plain witness, after checking that rep3 and every Shamir sharing reconstruct the same one.
 fn witness_all_drivers(program: &Program<Fr>, values: &[Fr]) -> Vec<Fr> {
     let plain = witness(program, values);
     assert_eq!(rep3::run_witness(program, values), plain, "rep3");
@@ -37,49 +37,6 @@ fn witness_all_drivers(program: &Program<Fr>, values: &[Fr]) -> Vec<Fr> {
         );
     }
     plain
-}
-
-#[test]
-fn multiplier_reduces_modulo_the_bls12_381_scalar_field() {
-    let program = compile("multiplier2");
-    let minus_one = -Fr::one();
-    let w = witness_all_drivers(&program, &[minus_one, Fr::from(3u64)]);
-    // `(r - 1) * 3 = -3 (mod r)`: a wrap that differs from BN254's.
-    assert_eq!(w[1], -Fr::from(3u64));
-}
-
-#[test]
-fn num2bits_is_substituted_and_decomposes() {
-    let program = compile("gadget_num2bits_test");
-    assert_eq!(program.statistics().gadget_sites, 1);
-    let w = witness(&program, &[Fr::from(0b1010_1101u64)]);
-    let bits: Vec<Fr> = [1u64, 0, 1, 1, 0, 1, 0, 1].map(Fr::from).to_vec();
-    assert_eq!(w[1..9], bits[..]);
-}
-
-#[test]
-fn iszero_is_substituted() {
-    let program = compile("gadget_iszero_test");
-    assert_eq!(program.statistics().gadget_sites, 1);
-    assert_eq!(witness(&program, &[Fr::zero()])[1], Fr::one());
-    assert_eq!(witness(&program, &[-Fr::one()])[1], Fr::zero());
-}
-
-/// BLS12-381's scalar field has 255 bits, enough for the masked one-round `IsZero` + reveal.
-#[test]
-fn iszero_reveal_is_fused() {
-    let program = compile("gadget_iszero_reveal_test");
-    assert_eq!(program.gadget_batches().len(), 1);
-    assert_eq!(program.gadget_batches()[0].kind, BatchKind::IsZeroReveal);
-    let w = witness(&program, &[Fr::zero(), Fr::from(7u64)]);
-    assert_eq!(w[1..3], [Fr::one(), Fr::zero()]);
-}
-
-#[test]
-fn aliascheck_is_substituted() {
-    let program = compile("gadget_aliascheck_test");
-    assert_eq!(program.statistics().gadget_sites, 1);
-    witness(&program, &[Fr::zero(); 254]);
 }
 
 /// Checks `program` against circom itself: `kats/<name>/witness<i>.wtns` is its full witness for

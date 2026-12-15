@@ -231,16 +231,6 @@ fn an_all_public_precomputed_site_falls_back_to_an_ordinary_gadget() {
 }
 
 #[test]
-fn a_wrapper_kind_mismatch_is_rejected_at_compile_time() {
-    let err = circom_mpc_compiler::compile::<Fr>(
-        circuit_path("precomputation_wrapper_mismatch_test"),
-        &config(),
-    )
-    .unwrap_err();
-    assert!(err.to_string().contains("host-precomputed"), "{err}");
-}
-
-#[test]
 fn batch_kind_precomputed_poseidon2_is_never_used_for_a_gadget_site() {
     let program =
         circom_mpc_compiler::compile::<Fr>(circuit_path("gadget_poseidon2_test"), &config())
@@ -252,4 +242,19 @@ fn batch_kind_precomputed_poseidon2_is_never_used_for_a_gadget_site() {
     let _ = BatchKind::Gadget(GadgetKind::Poseidon2 {
         t: circom_mpc_program::Poseidon2Width::new(3).expect("3 is a supported width"),
     }); // kept in scope for the import
+}
+
+common::both_fields! {
+    // The one field-agnostic test here: its circuit defines its own malformed wrapper instead of
+    // including BN254's `TACEO_PRECOMPUTATION_Poseidon2`. Every other fixture in this file is
+    // BN254's; `tests/bls12_381.rs` covers BLS12-381's precomputed Poseidon2 site.
+    #[test]
+    fn a_wrapper_kind_mismatch_is_rejected_at_compile_time() {
+        let err = circom_mpc_compiler::compile::<Fr>(
+            circuit_path("precomputation_wrapper_mismatch_test"),
+            &config(),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("host-precomputed"), "{err}");
+    }
 }
