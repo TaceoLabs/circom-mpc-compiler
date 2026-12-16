@@ -1,6 +1,6 @@
 [package]
 name = "taceo-circom-mpc-compiler"
-version = "0.1.0"
+version = "0.2.0"
 description = "Compiles circom circuits into a circom-mpc-program witness-extension procedure"
 edition.workspace = true
 rust-version.workspace = true
@@ -23,7 +23,7 @@ ark-bn254 = { workspace = true, optional = true }
 ark-ff.workspace = true
 circom-compiler.workspace = true
 circom-constraint_generation.workspace = true
-circom-mpc-program = { package = "taceo-circom-mpc-program", path = "../circom-mpc-program", version = "0.1" }
+circom-mpc-program = { package = "taceo-circom-mpc-program", path = "../circom-mpc-program", version = "0.2" }
 circom-parser.workspace = true
 circom-program_structure.workspace = true
 circom-type_analysis.workspace = true

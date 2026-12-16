@@ -28,7 +28,7 @@ required-features = ["local"]
 [dependencies]
 ark-bn254.workspace = true
 ark-ff.workspace = true
-circom-mpc-program = { package = "taceo-circom-mpc-program", path = "../circom-mpc-program", version = "0.1" }
+circom-mpc-program = { package = "taceo-circom-mpc-program", path = "../circom-mpc-program", version = "0.2" }
 circom-mpc-vm = { package = "taceo-circom-mpc-vm", path = "../circom-mpc-vm", version = "0.1", default-features = false }
 eyre.workspace = true
 mpc-core.workspace = true
@@ -39,7 +39,7 @@ serde_json.workspace = true
 [dev-dependencies]
 ark-bls12-381.workspace = true
 ark-ec.workspace = true
-circom-mpc-compiler = { package = "taceo-circom-mpc-compiler", path = "../circom-mpc-compiler", version = "0.1" }
+circom-mpc-compiler = { package = "taceo-circom-mpc-compiler", path = "../circom-mpc-compiler", version = "0.2" }
 circom-types = { workspace = true, features = ["bls12-381"] }
 co-circom-types.workspace = true
 co-groth16 = { workspace = true, features = ["verifier"] }
